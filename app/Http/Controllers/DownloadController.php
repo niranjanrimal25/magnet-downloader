@@ -236,6 +236,35 @@ class DownloadController extends Controller
     }
 
     /**
+     * Open the .torrent file in a downloader app on THIS machine
+     * (e.g. Neat Download Manager on macOS), which then downloads
+     * the whole torrent on the user's device — one click, no manual
+     * file opening. Localhost only: a remote server must never launch
+     * apps, and `open`/`xdg-open` would act on the wrong machine.
+     */
+    public function openInApp(Request $request, Download $download, DownloadService $service): RedirectResponse
+    {
+        $ip = (string) $request->ip();
+        abort_unless(
+            $ip === '127.0.0.1' || $ip === '::1' || str_starts_with($ip, '127.'),
+            403,
+            'Opening a local downloader app only works when you run this app on your own computer (localhost). '
+            .'Download the .torrent file instead and open it in your downloader.'
+        );
+
+        try {
+            $service->openTorrentInLocalApp($download);
+        } catch (\RuntimeException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        $app = trim((string) config('magnet.local_downloader_app', ''))
+            ?: (PHP_OS_FAMILY === 'Darwin' ? 'Neat Download Manager' : 'your downloader');
+
+        return back()->with('success', "Opened in {$app} — downloading the full file there now.");
+    }
+
+    /**
      * RFC 5987 disposition: ASCII filename fallback for older clients
      * plus filename* (UTF-8) so brackets/spaces/non-ASCII names survive
      * intact in browsers and download managers.

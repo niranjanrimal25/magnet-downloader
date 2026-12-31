@@ -10,6 +10,7 @@ use App\Services\Aria2\Aria2RpcException;
 use App\Services\Aria2\EngineNotInstalledException;
 use App\Support\MagnetUri;
 use Illuminate\Support\Facades\Log;
+use Symfony\Component\Process\Process;
 
 class DownloadService
 {
@@ -486,6 +487,52 @@ class DownloadService
         }
 
         return null;
+    }
+
+    /**
+     * Open this download's .torrent file in a downloader app running
+     * on THIS machine (localhost use only — the caller enforces that).
+     *
+     * This is what makes "click Download → Neat starts downloading
+     * the whole file" work on a personal/local install: browsers
+     * cannot launch a magnet: handler that isn't registered, but the
+     * local server can hand the .torrent file to the app directly
+     * (macOS `open -a <app> <file>`, Linux `xdg-open <file>`).
+     *
+     * @throws \RuntimeException with a user-facing explanation
+     */
+    public function openTorrentInLocalApp(Download $download): void
+    {
+        $torrentPath = $this->torrentFilePath($download);
+
+        if ($torrentPath === null) {
+            throw new \RuntimeException('The .torrent file is not available yet — wait for metadata fetching to finish.');
+        }
+
+        $app = trim((string) config('magnet.local_downloader_app', ''));
+
+        $command = match (PHP_OS_FAMILY) {
+            'Darwin' => ['open', '-a', $app !== '' ? $app : 'Neat Download Manager', $torrentPath],
+            'Linux' => $app !== '' ? ['open', '-a', $app, $torrentPath] : ['xdg-open', $torrentPath],
+            default => throw new \RuntimeException(
+                'Opening the torrent in a local app is supported on macOS/Linux servers only. '
+                .'Download the .torrent file and open it in your downloader instead.'
+            ),
+        };
+
+        $process = new Process($command, null, null, null, 15);
+        $process->run();
+
+        if (! $process->isSuccessful()) {
+            $detail = trim($process->getErrorOutput()) ?: trim($process->getOutput());
+
+            throw new \RuntimeException(
+                'Could not open the torrent in your downloader'
+                .($app !== '' || PHP_OS_FAMILY === 'Darwin' ? ' ('.$command[2].')' : '')
+                .'. Is it installed? You can also download the .torrent file below and open it manually.'
+                .($detail !== '' ? ' ('.$detail.')' : '')
+            );
+        }
     }
 
     private function applyStatus(Download $download, array $status): void

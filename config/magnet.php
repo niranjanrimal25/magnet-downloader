@@ -31,6 +31,12 @@ return [
     // Empty = storage/app/downloads
     'download_path' => env('MAGNET_DOWNLOAD_PATH'),
 
+    // App to open downloaded .torrent files in, when the app runs on
+    // the same machine (localhost) — used by "Download in Neat on
+    // this Mac". Empty = "Neat Download Manager" on macOS,
+    // system default app (xdg-open) on Linux.
+    'local_downloader_app' => env('MAGNET_LOCAL_DOWNLOADER_APP'),
+
     // Speed tuning -----------------------------------------------------------
     // How many torrents may download at the same time.
     'max_concurrent_downloads' => (int) env('MAGNET_MAX_CONCURRENT_DOWNLOADS', 3),

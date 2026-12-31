@@ -69,14 +69,21 @@
                 <span class="small">Download it straight to this device: your app (Neat Download Manager, IDM,
                 Transmission…) fetches it from the swarm, just like opening the magnet there.</span>
                 <div class="row-actions" style="margin-top:12px">
-                    <a class="btn green magnet-handoff" href="{{ $download->magnet_uri }}">⬇ Download with Neat / your app ↗</a>
-                    <a class="btn" href="{{ route('downloads.torrent', $download) }}">⬇ .torrent file</a>
+                    <form class="inline" method="POST" action="{{ route('downloads.open-in-app', $download) }}">@csrf
+                        <button class="btn green" type="submit">⬇ Download in Neat on this Mac</button>
+                    </form>
+                    <a class="btn magnet-handoff" href="{{ $download->magnet_uri }}">Open magnet link ↗</a>
+                    <a class="btn" href="{{ route('downloads.torrent', $download) }}">⬇ .torrent file only</a>
                     <form class="inline" method="POST" action="{{ route('downloads.resume', $download) }}">@csrf
                         <button class="btn ghost" type="submit">…or download via server instead</button>
                     </form>
                 </div>
-                <span class="small muted">Neat/IDM tip: “Download with your app” opens the magnet in your default
-                torrent app. The .torrent file works everywhere — download it, then open it in your app.</span>
+                <span class="small muted">Why the <span class="mono">.torrent</span> file alone looked “wrong”:
+                it is <b>not</b> the movie — it's a small instruction file (names, sizes, piece hashes, trackers).
+                A browser can't fetch torrent pieces, so something must open it: the green button opens it
+                directly in Neat on this Mac (localhost only) and Neat downloads the whole file.
+                The magnet link only works if an app registered itself for <span class="mono">magnet:</span> links;
+                the <span class="mono">.torrent</span> button works everywhere — download it, then open it in your app.</span>
                 <p id="magnet-fallback-msg" class="small" style="margin:10px 0 0" hidden>
                     No app opened (macOS/browser has no app registered for <span class="mono">magnet:</span> links) —
                     so we downloaded the <b>.torrent file</b> instead. Open it with Neat Download Manager

@@ -92,10 +92,18 @@ speak BitTorrent:
    page shows one total file — e.g. `movie.mkv · 1.9 GB`, status
    **Ready to download** — without downloading the torrent on this server.
 2. **You download it on your device**, your choice:
-   - **⬇ Download with Neat / your app ↗** — hands the `magnet:` link to your
-     OS default torrent app; that app fetches it from the swarm directly.
-   - **⬇ .torrent file** — aria2 saved `<infohash>.torrent` from the
-     metadata; download it and open it in Neat, Transmission, qBittorrent…
+   - **⬇ Download in Neat on this Mac** (localhost only) — the local server
+     hands the saved `<infohash>.torrent` to Neat Download Manager directly
+     (`open -a …` on macOS; app name via `MAGNET_LOCAL_DOWNLOADER_APP`), and
+     Neat downloads the whole file. This is the one-click path: note a
+     `.torrent` file by itself is *not* the content, it's just metadata
+     (names/sizes/piece hashes/trackers) that a client uses to fetch it.
+   - **Open magnet link ↗** — hands the `magnet:` link to your OS default
+     torrent app; only works if an app registered the `magnet:` scheme
+     (often nothing has on macOS — the button then falls back to
+     downloading the `.torrent` file).
+   - **⬇ .torrent file only** — download `<infohash>.torrent` and open it in
+     Neat, Transmission, qBittorrent… yourself.
    - **…or download via server instead** — untick “Preview first” when adding,
      or press this button later: aria2 downloads the full torrent to the
      server, then **⬇ Download to this device** (or 🔗 Copy direct link into

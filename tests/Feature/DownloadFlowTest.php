@@ -258,7 +258,7 @@ class DownloadFlowTest extends TestCase
         // The Ready page offers the on-device download actions.
         $this->get(route('downloads.show', $download))
             ->assertOk()
-            ->assertSee('Download with Neat / your app')
+            ->assertSee('Download in Neat on this Mac')
             ->assertSee('magnet-handoff')
             ->assertSee('.torrent file');
     }
@@ -340,5 +340,46 @@ class DownloadFlowTest extends TestCase
         $disposition = (string) $response->headers->get('Content-Disposition');
         $this->assertStringStartsWith('attachment', $disposition);
         $this->assertStringContainsString('.torrent', $disposition);
+    }
+
+    public function test_open_in_app_is_allowed_from_localhost(): void
+    {
+        $download = Download::query()->create([
+            'info_hash' => 'aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d',
+            'magnet_uri' => self::MAGNET,
+            'name' => 'Test File',
+            'status' => 'ready',
+            'save_path' => storage_path('app/downloads/aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d'),
+            'total_bytes' => 2048,
+        ]);
+
+        $service = Mockery::mock(\App\Services\DownloadService::class);
+        $service->shouldReceive('openTorrentInLocalApp')->once()->andReturnNull();
+        $this->app->instance(\App\Services\DownloadService::class, $service);
+
+        $this->from(route('downloads.show', $download))
+            ->post(route('downloads.open-in-app', $download))
+            ->assertRedirect(route('downloads.show', $download))
+            ->assertSessionHas('success');
+    }
+
+    public function test_open_in_app_is_forbidden_for_remote_requests(): void
+    {
+        $download = Download::query()->create([
+            'info_hash' => 'aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d',
+            'magnet_uri' => self::MAGNET,
+            'name' => 'Test File',
+            'status' => 'ready',
+            'save_path' => storage_path('app/downloads/aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d'),
+            'total_bytes' => 2048,
+        ]);
+
+        $service = Mockery::mock(\App\Services\DownloadService::class);
+        $service->shouldNotReceive('openTorrentInLocalApp');
+        $this->app->instance(\App\Services\DownloadService::class, $service);
+
+        $this->call('POST', route('downloads.open-in-app', $download), [], [], [], [
+            'REMOTE_ADDR' => '203.0.113.10',
+        ])->assertForbidden();
     }
 }
