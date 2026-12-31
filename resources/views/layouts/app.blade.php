@@ -119,6 +119,12 @@
             <strong>The aria2 download engine isn’t installed yet.</strong>
             {{ $health['hint'] ?? 'Install aria2, or run this app with Docker (docker compose up) — see the README.' }}
         </div>
+    @elseif(isset($health) && ($health['installed'] ?? false) && !($health['running'] ?? false) && !empty($health['start_error'] ?? null))
+        <div class="alert error">
+            <strong>The aria2 engine could not be started:</strong>
+            {{ $health['start_error'] }}
+            Run <code>php artisan magnet:doctor</code> and check <code>storage/logs/aria2.log</code>.
+        </div>
     @endif
 
     <main>

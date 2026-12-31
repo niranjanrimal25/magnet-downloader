@@ -184,26 +184,38 @@ class Aria2Engine
             $args[] = '--input-file='.$sessionFile;
         }
 
-        $process = new Process($args, base_path(), null, null, 15);
-        $process->start();
-        $process->wait();
+        // Start the daemon without blocking on it:
+        // - Unix: --daemon=true forks, the parent exits right away.
+        // - Windows: no daemon mode, aria2c stays in the foreground.
+        // Either way we poll the RPC port until it answers (usually <1s).
+        // Another concurrent request may already have started aria2 —
+        // then our instance fails to bind the port but RPC answers anyway.
+        $process = new Process($args, base_path(), null, null, 60);
+        $this->daemonProcess = $process;
 
-        if (! $process->isSuccessful() && ! $this->isRunning()) {
+        try {
+            $process->start();
+        } catch (\Throwable $e) {
             throw new Aria2RpcException(
-                'Could not start the aria2 engine. See storage/logs/aria2.log. '
-                .$process->getErrorOutput()
+                'Could not start the aria2 engine ('.$binary.'): '.$e->getMessage()
+                .' — see storage/logs/aria2.log.',
+                previous: $e
             );
         }
 
-        // Poll until RPC answers (usually well under a second).
-        for ($i = 0; $i < 20; $i++) {
+        for ($i = 0; $i < 30; $i++) {
             if ($this->isRunning()) {
                 return;
             }
-            usleep(500_000);
+            usleep(200_000);
         }
 
-        throw new Aria2RpcException('The aria2 engine did not become ready in time. See storage/logs/aria2.log.');
+        $detail = trim($process->getErrorOutput());
+
+        throw new Aria2RpcException(
+            'The aria2 engine did not become ready in time. See storage/logs/aria2.log.'
+            .($detail !== '' ? ' aria2 said: '.$detail : '')
+        );
     }
 
     public function version(): ?array

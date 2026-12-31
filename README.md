@@ -109,6 +109,16 @@ php artisan test            # test suite (uses a fake engine — no aria2 needed
 
 * **“Engine not installed” banner** — install aria2 (above) or use Docker.
   Run `php artisan magnet:doctor` to see exactly what's missing.
+  On Windows, reopen the terminal after installing so PATH refreshes; if it's
+  still not detected, set `MAGNET_ARIA2_BINARY=` in `.env` to the full path
+  (e.g. `C:/aria2/aria2c.exe`).
+* **Stuck on “Queued” at 0% with “Engine stopped”** — aria2 is installed but
+  failed to start. The page now shows the exact error; also run
+  `php artisan magnet:doctor` (it tries to start aria2 and reports why not)
+  and check `storage/logs/aria2.log`. Common causes: an old `aria2c` process
+  already holding ports 6800/6881 (kill it in Task Manager / `pkill aria2c`),
+  or the wrong binary path in `.env`. Fix the cause, then reopen the
+  download page — a queued download retries automatically.
 * **Stuck on “Fetching metadata”** — nobody is sharing that torrent's metadata yet,
   or your router/firewall blocks incoming peer connections. Open port **6881 (TCP+UDP)**
   on your router/server if you can; DHT usually still finds peers without it, just slower.

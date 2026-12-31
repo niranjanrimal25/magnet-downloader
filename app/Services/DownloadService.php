@@ -76,6 +76,14 @@ class DownloadService
             ])->save();
 
             return $download;
+        } catch (Aria2RpcException $e) {
+            // Record WHY on the download so the page shows the reason
+            // instead of sitting on "Queued" forever. Status stays
+            // queued, so the scheduler/page polling will keep retrying
+            // and clear the message once aria2 starts successfully.
+            $download->forceFill(['error_message' => $e->getMessage()])->save();
+
+            throw $e;
         }
 
         @mkdir($download->save_path, 0775, true);
