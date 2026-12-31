@@ -14,6 +14,12 @@
         <p class="small muted mono" style="margin:4px 0 0">
             Info hash: {{ $download->info_hash }}
             <button type="button" class="btn ghost sm" id="copy-magnet" style="margin-left:8px">Copy magnet link</button>
+            <a class="btn ghost sm" style="margin-left:8px" href="{{ $download->magnet_uri }}" title="Opens your default torrent app (e.g. Neat Download Manager if set as default)">Open magnet in your downloader ↗</a>
+        </p>
+        <p class="small muted" style="margin:8px 0 0">
+            Two steps: the server fetches the torrent once (above), then you pull the finished
+            file to this device with the <b>⬇ Download</b> button — your browser, Neat Download
+            Manager or IDM can take it over from there, with resume and multi-connection support.
         </p>
         <details style="margin-top:10px">
             <summary class="small muted" style="cursor:pointer">Full magnet link</summary>
@@ -90,7 +96,8 @@
                         <td style="white-space:nowrap">{{ \App\Models\Download::formatBytes($file->completed_bytes) }}</td>
                         <td style="white-space:nowrap;text-align:right">
                             @if($download->isCompleted())
-                                <a class="btn green sm" href="{{ route('downloads.files.download', [$download, $file]) }}">⬇ Download</a>
+                                <a class="btn green sm" href="{{ route('downloads.files.download', [$download, $file]) }}">⬇ Download to this device</a>
+                                <button type="button" class="btn sm copy-direct-link" data-url="{{ route('downloads.files.download', [$download, $file]) }}">🔗 Copy direct link</button>
                                 <a class="btn ghost sm" href="{{ route('downloads.files.download', [$download, $file]) }}?inline=1" target="_blank" rel="noopener">▶ Stream</a>
                             @else
                                 <span class="muted small">available when complete</span>
@@ -101,6 +108,11 @@
                 </tbody>
             </table>
             </div>
+            <p class="small muted" style="margin:12px 0 0">
+                Tip: your browser extension for Neat Download Manager / IDM usually grabs
+                <b>⬇ Download</b> automatically. Otherwise use <b>🔗 Copy direct link</b> and
+                paste it into your download manager (New Task → URL) for resume + parallel connections.
+            </p>
         @endif
     </section>
 @endsection
@@ -118,6 +130,22 @@
             e.target.textContent = 'Copied ✓';
             setTimeout(() => e.target.textContent = 'Copy magnet link', 2000);
         } catch (err) { /* ignore */ }
+    });
+
+    // Copy a file's direct link so it can be pasted into a download
+    // manager (Neat Download Manager, IDM, FDM...) for a fast,
+    // resumable, multi-connection transfer to this device.
+    document.querySelectorAll('.copy-direct-link').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            const original = btn.textContent;
+            try {
+                await navigator.clipboard.writeText(new URL(btn.dataset.url, location.href).href);
+                btn.textContent = 'Copied ✓ paste into Neat/IDM';
+            } catch (err) {
+                btn.textContent = 'Copy failed — right-click Download → Copy link';
+            }
+            setTimeout(() => btn.textContent = original, 2500);
+        });
     });
 
     function setText(id, value) { const el = document.getElementById(id); if (el) el.textContent = value; }

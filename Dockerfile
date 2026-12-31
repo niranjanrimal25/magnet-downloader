@@ -33,6 +33,10 @@ RUN cp .env.example .env \
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
+# Parallel connections when serving finished files to a browser or
+# download manager (Neat/IDM multi-connection pulls).
+ENV PHP_CLI_SERVER_WORKERS=8
+
 EXPOSE 8000 6881
 
 ENTRYPOINT ["entrypoint.sh"]

@@ -82,6 +82,36 @@ Speed is ultimately capped by your connection **and by the swarm**: a torrent wi
 one slow seeder will be slow in any client. Popular torrents with many seeders will
 saturate your line.
 
+### Getting the finished file onto your device (browser / Neat / IDM)
+
+Downloading a magnet is a two-step flow, because a browser alone can't speak
+BitTorrent:
+
+1. **Server fetches the torrent once** — aria2 downloads it to this server's disk
+   (`storage/app/downloads/<hash>/`), fast and resumable.
+2. **You pull the file to your device** — click **⬇ Download to this device** and
+   your browser downloads it directly from the server. Download managers such as
+   **Neat Download Manager, IDM or Free Download Manager** can take over that
+   click automatically (via their browser extension), or use
+   **🔗 Copy direct link**, paste it into the manager (New Task → URL), and it
+   will fetch with resume + multiple parallel connections (the server answers
+   HTTP `Range` requests, `206 Partial Content`, with an ETag).
+
+For multi-connection pulls to run in parallel under the dev server, start it
+with workers (macOS/Linux; the Docker image already does this):
+
+```bash
+PHP_CLI_SERVER_WORKERS=8 php artisan serve
+```
+
+(Without workers, `php -S` serves one connection at a time and a download
+manager's parallel streams just queue. On Windows the built-in server is
+single-threaded — use Docker for parallel pulls, or a real web server.)
+
+Alternatively, **Open magnet in your downloader ↗** on the download page hands
+the `magnet:` link to your OS default torrent app (Neat etc.) if you'd rather
+skip the server entirely — but then nothing is saved on the server.
+
 ### Useful commands
 
 ```bash

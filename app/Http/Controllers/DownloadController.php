@@ -185,19 +185,43 @@ class DownloadController extends Controller
 
         $inline = $request->boolean('inline');
 
+        // This URL is a plain, direct file link: browsers download it
+        // natively, and download managers (Neat Download Manager, IDM,
+        // Free Download Manager...) can intercept it or take the copied
+        // link and fetch it with multiple parallel connections.
         $response = response()->file($path, [
             'Content-Type' => $this->mimeType($path),
-            'Content-Disposition' => ($inline ? 'inline' : 'attachment')
-                .'; filename="'.str_replace('"', '', $file->name).'"',
+            'Content-Disposition' => $this->contentDisposition($file->name, $inline),
         ]);
 
-        // Let Symfony/Apache-style range handling do its thing for
-        // resume + seeking, and tell caches this is a big static file.
+        // Symfony's BinaryFileResponse honours Range requests (206 +
+        // Content-Range) and HEAD, which is what makes resume and
+        // multi-connection downloads in download managers work.
+        // The ETag lets a manager/browser validate a resumed transfer.
         $response->setAutoEtag();
         $response->headers->set('Accept-Ranges', 'bytes');
-        $response->headers->set('Cache-Control', 'private, max-age=0');
+        $response->headers->set('Cache-Control', 'private, max-age=0, must-revalidate');
+        $response->headers->set('X-Content-Type-Options', 'nosniff');
 
         return $response;
+    }
+
+    /**
+     * RFC 5987 disposition: ASCII filename fallback for older clients
+     * plus filename* (UTF-8) so brackets/spaces/non-ASCII names survive
+     * intact in browsers and download managers.
+     */
+    private function contentDisposition(string $filename, bool $inline): string
+    {
+        $type = $inline ? 'inline' : 'attachment';
+
+        $ascii = preg_replace('/[^\x20-\x7E]+/', '_', $filename) ?? $filename;
+        $ascii = str_replace(['"', '\\', '/'], '_', $ascii);
+        if (trim($ascii) === '') {
+            $ascii = 'download';
+        }
+
+        return $type.'; filename="'.$ascii.'"; filename*=UTF-8\'\''.rawurlencode($filename);
     }
 
     private function mimeType(string $path): string

@@ -246,4 +246,59 @@ class DownloadFlowTest extends TestCase
         $this->assertCount(1, $download->files);
         $this->assertSame('movie.mkv', $download->files->first()->name);
     }
+
+    public function test_file_endpoint_supports_range_requests_for_download_managers(): void
+    {
+        $this->fakeEngine();
+
+        $downloadDir = storage_path('app/downloads/'.MagnetUri::parse(self::MAGNET)['info_hash']);
+        @mkdir($downloadDir, 0775, true);
+        $contents = str_repeat('hello magnet ', 160); // 2080 bytes
+        file_put_contents($downloadDir.'/hello.txt', $contents);
+
+        $this->post('/downloads', ['magnet' => self::MAGNET]);
+
+        $download = Download::query()->first();
+        $file = $download->files->first();
+        $url = route('downloads.files.download', [$download, $file]);
+
+        // Browser / Neat / IDM resume + multi-connection protocol.
+        // (Assert headers/status: BinaryFileResponse bodies are not
+        // exposed via getContent() in tests, but Symfony's prepare()
+        // sets exactly these when honouring the Range request.)
+        $range = $this->get($url, ['Range' => 'bytes=100-199'])
+            ->assertStatus(206)
+            ->assertHeader('Accept-Ranges', 'bytes')
+            ->assertHeader('Content-Range', 'bytes 100-199/2080')
+            ->assertHeader('Content-Length', '100');
+
+        $this->assertNotEmpty($range->headers->get('ETag'));
+
+        // HEAD (download managers probe with it) reports the full size.
+        $this->head($url)
+            ->assertOk()
+            ->assertHeader('Content-Length', '2080')
+            ->assertHeader('Accept-Ranges', 'bytes');
+    }
+
+    public function test_download_sets_attachment_disposition_with_utf8_filename(): void
+    {
+        $this->fakeEngine();
+
+        $downloadDir = storage_path('app/downloads/'.MagnetUri::parse(self::MAGNET)['info_hash']);
+        @mkdir($downloadDir, 0775, true);
+        file_put_contents($downloadDir.'/hello.txt', str_repeat('hello magnet ', 160));
+
+        $this->post('/downloads', ['magnet' => self::MAGNET]);
+
+        $download = Download::query()->first();
+        $file = $download->files->first();
+
+        $response = $this->get(route('downloads.files.download', [$download, $file]))->assertOk();
+
+        $disposition = (string) $response->headers->get('Content-Disposition');
+        $this->assertStringStartsWith('attachment', $disposition);
+        $this->assertStringContainsString('filename="hello.txt"', $disposition);
+        $this->assertStringContainsString("filename*=UTF-8''hello.txt", $disposition);
+    }
 }
