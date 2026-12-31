@@ -254,6 +254,13 @@ class DownloadFlowTest extends TestCase
         $this->assertSame(0.0, (float) $download->progress);
         $this->assertCount(1, $download->files);
         $this->assertSame('movie.mkv', $download->files->first()->name);
+
+        // The Ready page offers the on-device download actions.
+        $this->get(route('downloads.show', $download))
+            ->assertOk()
+            ->assertSee('Download with Neat / your app')
+            ->assertSee('magnet-handoff')
+            ->assertSee('.torrent file');
     }
 
     public function test_file_endpoint_supports_range_requests_for_download_managers(): void

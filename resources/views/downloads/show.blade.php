@@ -14,12 +14,21 @@
         <p class="small muted mono" style="margin:4px 0 0">
             Info hash: {{ $download->info_hash }}
             <button type="button" class="btn ghost sm" id="copy-magnet" style="margin-left:8px">Copy magnet link</button>
-            <a class="btn ghost sm" style="margin-left:8px" href="{{ $download->magnet_uri }}" title="Opens your default torrent app (e.g. Neat Download Manager if set as default)">Open magnet in your downloader ↗</a>
+            <a class="btn ghost sm magnet-handoff" style="margin-left:8px" href="{{ $download->magnet_uri }}" title="Opens your default torrent app (e.g. Neat Download Manager if set as default)">Open magnet in your downloader ↗</a>
         </p>
         <p class="small muted" style="margin:8px 0 0">
-            Two steps: the server fetches the torrent once (above), then you pull the finished
-            file to this device with the <b>⬇ Download</b> button — your browser, Neat Download
-            Manager or IDM can take it over from there, with resume and multi-connection support.
+            @if($download->status->value === 'ready')
+                Preview only: this server fetched <b>just the metadata</b> (file list + total size above) —
+                it did <b>not</b> download the torrent here. Use the green button below to download it
+                on this device with your browser/app (Neat Download Manager, IDM, Transmission…).
+            @elseif($download->isCompleted())
+                Downloaded on this server — pull the finished file to this device with
+                <b>⬇ Download to this device</b> below; your browser, Neat Download Manager or IDM
+                can take it over from there, with resume and multi-connection support.
+            @else
+                The server is fetching this torrent to its disk (16 parallel connections, DHT + trackers,
+                resumable). When it finishes, download or stream the file from here.
+            @endif
         </p>
         <details style="margin-top:10px">
             <summary class="small muted" style="cursor:pointer">Full magnet link</summary>
@@ -60,7 +69,7 @@
                 <span class="small">Download it straight to this device: your app (Neat Download Manager, IDM,
                 Transmission…) fetches it from the swarm, just like opening the magnet there.</span>
                 <div class="row-actions" style="margin-top:12px">
-                    <a class="btn green" href="{{ $download->magnet_uri }}">⬇ Download with Neat / your app ↗</a>
+                    <a class="btn green magnet-handoff" href="{{ $download->magnet_uri }}">⬇ Download with Neat / your app ↗</a>
                     <a class="btn" href="{{ route('downloads.torrent', $download) }}">⬇ .torrent file</a>
                     <form class="inline" method="POST" action="{{ route('downloads.resume', $download) }}">@csrf
                         <button class="btn ghost" type="submit">…or download via server instead</button>
@@ -68,6 +77,13 @@
                 </div>
                 <span class="small muted">Neat/IDM tip: “Download with your app” opens the magnet in your default
                 torrent app. The .torrent file works everywhere — download it, then open it in your app.</span>
+                <p id="magnet-fallback-msg" class="small" style="margin:10px 0 0" hidden>
+                    No app opened (macOS/browser has no app registered for <span class="mono">magnet:</span> links) —
+                    so we downloaded the <b>.torrent file</b> instead. Open it with Neat Download Manager
+                    (double-click it), and Neat will download the full file on this device.
+                    Tip: right-click any downloaded <span class="mono">.torrent</span> → Get Info → Open with →
+                    Neat Download Manager → Change All, so it opens there automatically next time.
+                </p>
             </div>
         @endif
 
@@ -129,11 +145,13 @@
                 </tbody>
             </table>
             </div>
+            @if($download->isCompleted())
             <p class="small muted" style="margin:12px 0 0">
                 Tip: your browser extension for Neat Download Manager / IDM usually grabs
-                <b>⬇ Download</b> automatically. Otherwise use <b>🔗 Copy direct link</b> and
+                <b>⬇ Download to this device</b> automatically. Otherwise use <b>🔗 Copy direct link</b> and
                 paste it into your download manager (New Task → URL) for resume + parallel connections.
             </p>
+            @endif
         @endif
     </section>
 @endsection
@@ -142,8 +160,48 @@
 <script>
     const downloadId = {{ $download->id }};
     const statusUrl = @json(route('downloads.status', $download));
+    const torrentUrl = @json(route('downloads.torrent', $download));
     let currentStatus = @json($download->status->value);
     const isActiveInitially = @json($download->status->isActive());
+
+    // "Download with your app": navigate to the magnet: link so the OS
+    // opens the default torrent app (Neat...) — BUT only if some app has
+    // registered the magnet scheme. On many systems (esp. macOS) none
+    // has, and the browser silently does nothing. Detect that (page
+    // never loses focus / hides within ~2s) and fall back to downloading
+    // the .torrent file, which always works: open it in your app.
+    document.querySelectorAll('.magnet-handoff').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            const magnet = btn.getAttribute('href');
+            if (!magnet) return;
+
+            let appOpened = false;
+            const markOpened = () => { appOpened = true; };
+            const onVisibility = () => { if (document.hidden) markOpened(); };
+            window.addEventListener('blur', markOpened, { once: true });
+            document.addEventListener('visibilitychange', onVisibility);
+
+            window.location.href = magnet;
+
+            if (currentStatus !== 'ready') return;
+
+            setTimeout(() => {
+                window.removeEventListener('blur', markOpened);
+                document.removeEventListener('visibilitychange', onVisibility);
+                if (appOpened || document.hidden) return;
+
+                const msg = document.getElementById('magnet-fallback-msg');
+                if (msg) msg.hidden = false;
+
+                const a = document.createElement('a');
+                a.href = torrentUrl;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+            }, 2000);
+        });
+    });
 
     document.getElementById('copy-magnet')?.addEventListener('click', async (e) => {
         try {
