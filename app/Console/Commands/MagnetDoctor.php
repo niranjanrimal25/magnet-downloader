@@ -59,6 +59,12 @@ class MagnetDoctor extends Command
             return self::FAILURE;
         }
 
+        if ($startFailed) {
+            $this->error('aria2 is installed but would not start — fix the error above; downloads will stay Queued until it starts.');
+
+            return self::FAILURE;
+        }
+
         $this->info('Everything looks ready. Paste a magnet link on the home page!');
 
         return self::SUCCESS;

@@ -139,12 +139,23 @@ class Aria2Engine
         @mkdir($sessionDir, 0775, true);
         $sessionFile = $sessionDir.'/session.txt';
 
+        $isWindows = DIRECTORY_SEPARATOR === '\\';
+
+        // aria2 has NO --rpc-listen-address option (passing one makes it
+        // exit with "unrecognized option"). By default its RPC server
+        // listens on loopback only; --rpc-listen-all=true exposes it on
+        // all interfaces — only do that for a non-loopback rpc_host.
+        $rpcHost = strtolower((string) config('magnet.rpc_host', '127.0.0.1'));
+        $listenAll = ! in_array($rpcHost, ['', '127.0.0.1', 'localhost', '::1'], true);
+
         $args = [
             $binary,
             '--enable-rpc',
-            '--rpc-listen-address='.(string) config('magnet.rpc_host', '127.0.0.1'),
+            '--rpc-listen-all='.($listenAll ? 'true' : 'false'),
             '--rpc-listen-port='.(string) config('magnet.rpc_port', 6800),
-            '--daemon=true',
+            // Windows aria2 has no daemon mode (it exits immediately);
+            // there we spawn it in the foreground and poll RPC below.
+            ...($isWindows ? [] : ['--daemon=true']),
             '--dir='.$downloadPath,
             '--log='.storage_path('logs/aria2.log'),
             '--log-level=warn',
@@ -247,10 +258,10 @@ class Aria2Engine
             'max-connection-per-server' => (string) (int) config('magnet.connections_per_server', 16),
             'split' => (string) (int) config('magnet.split', 16),
             'min-split-size' => '1M',
-            'file-allocation' => 'none',
             'seed-time' => (string) (int) config('magnet.seed_time', 0),
             'seed-ratio' => (string) config('magnet.seed_ratio', 0),
-            'auto-save-interval' => '60',
+            // file-allocation / auto-save-interval are global daemon
+            // options (set at launch in ensureRunning), not per-download.
         ];
 
         if ((int) config('magnet.max_download_limit', 0) > 0) {
