@@ -8,6 +8,10 @@ enum DownloadStatus: string
     case FetchingMetadata = 'fetching_metadata';
     case Downloading = 'downloading';
     case Paused = 'paused';
+    // Metadata fetched and file list/total known, but (in preview
+    // mode) deliberately NOT downloaded on the server yet — the user
+    // downloads it to their own device via browser/Neat/IDM.
+    case Ready = 'ready';
     case Completed = 'completed';
     case Error = 'error';
 
@@ -23,6 +27,7 @@ enum DownloadStatus: string
             self::FetchingMetadata => 'Fetching metadata',
             self::Downloading => 'Downloading',
             self::Paused => 'Paused',
+            self::Ready => 'Ready to download',
             self::Completed => 'Completed',
             self::Error => 'Failed',
         };

@@ -10,6 +10,7 @@ Route::post('/downloads', [DownloadController::class, 'store'])->name('downloads
 
 Route::get('/downloads/{download}', [DownloadController::class, 'show'])->name('downloads.show');
 Route::get('/downloads/{download}/status', [DownloadController::class, 'status'])->name('downloads.status');
+Route::get('/downloads/{download}/torrent', [DownloadController::class, 'torrent'])->name('downloads.torrent');
 
 Route::post('/downloads/{download}/pause', [DownloadController::class, 'pause'])->name('downloads.pause');
 Route::post('/downloads/{download}/resume', [DownloadController::class, 'resume'])->name('downloads.resume');

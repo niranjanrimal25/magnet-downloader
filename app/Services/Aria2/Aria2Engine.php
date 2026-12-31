@@ -175,6 +175,7 @@ class Aria2Engine
             '--file-allocation=none',
             '--seed-time='.(int) config('magnet.seed_time', 0),
             '--seed-ratio='.(string) config('magnet.seed_ratio', 0),
+            '--bt-save-metadata=true',
             '--check-certificate=false',
         ];
 
@@ -245,7 +246,7 @@ class Aria2Engine
     /**
      * Add a magnet URI and return its aria2 GID.
      */
-    public function addMagnet(string $magnetUri, string $dir): string
+    public function addMagnet(string $magnetUri, string $dir, bool $pauseAfterMetadata = false): string
     {
         $options = [
             'dir' => $dir,
@@ -260,6 +261,14 @@ class Aria2Engine
             'min-split-size' => '1M',
             'seed-time' => (string) (int) config('magnet.seed_time', 0),
             'seed-ratio' => (string) config('magnet.seed_ratio', 0),
+            // Save "<infohash>.torrent" next to the files so the user
+            // can download that .torrent and open it in their own
+            // client (Neat/Transmission/qBittorrent...) on their device.
+            'bt-save-metadata' => 'true',
+            // Preview mode: pause the real download as soon as aria2
+            // creates it from the magnet metadata, so no pieces are
+            // downloaded on this server — only the metadata (~75 KB).
+            'pause-metadata' => $pauseAfterMetadata ? 'true' : 'false',
             // file-allocation / auto-save-interval are global daemon
             // options (set at launch in ensureRunning), not per-download.
         ];

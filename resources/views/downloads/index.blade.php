@@ -6,15 +6,22 @@
     <section class="card">
         <h1>Download from a magnet link</h1>
         <p class="muted" style="margin:0;line-height:1.6">
-            Paste any <b>magnet:?xt=…</b> link and press download. Files stream straight to this
-            server’s disk at full speed (16 parallel connections, DHT + trackers, resumable) —
-            no size limit, no PHP timeout. When it’s done, download or stream it from here.
+            Paste any <b>magnet:?xt=…</b> link. The server fetches just the metadata and shows
+            you <b>one total file</b> (e.g. <span class="mono">movie.mkv · 1.9 GB</span>) —
+            it does <b>not</b> download the torrent here. Then <b>you</b> download it to this
+            device with your browser or any app (Neat Download Manager, IDM…).
         </p>
 
         <form class="magnet-form" method="POST" action="{{ route('downloads.store') }}" id="magnet-form">
             @csrf
             <textarea name="magnet" id="magnet-input" placeholder="magnet:?xt=urn:btih:…&amp;dn=…" required autofocus>{{ old('magnet') }}</textarea>
-            <button class="btn primary" type="submit" style="font-size:16px;padding:14px 26px">⬇ Download</button>
+            <input type="hidden" name="preview_only" value="0">
+            <label class="small muted" style="flex:1 1 100%">
+                <input type="checkbox" name="preview_only" value="1" checked>
+                Preview first on the server (recommended) — then download on this device.
+                Untick to download the full torrent on the server instead.
+            </label>
+            <button class="btn primary" type="submit" style="font-size:16px;padding:14px 26px">⬇ Get file info</button>
             <button class="btn ghost" type="button" id="paste-btn">Paste from clipboard</button>
         </form>
         <p class="small muted" style="margin:10px 0 0">
@@ -23,7 +30,7 @@
 
         <div class="features">
             <div class="feature"><b>⚡ Fast</b><p aria2 tuned with 16 connections, DHT &amp; peer exchange. Parallel pieces, unlimited bandwidth by default.</p></div>
-            <div class="feature"><b>💾 Any size</b><p>The engine writes directly to disk in the background — a 100&nbsp;GB torrent works like a 10&nbsp;MB one.</p></div>
+            <div class="feature"><b>💾 Any size</b><p>Preview shows the total file size instantly (1.9&nbsp;GB or 100&nbsp;GB). In server mode the engine writes straight to disk — no PHP limits either way.</p></div>
             <div class="feature"><b>↩️ Resumable</b><p>Pause, restart the app, keep going. Serving files supports HTTP range, so browsers &amp; players can resume/seek.</p></div>
         </div>
     </section>

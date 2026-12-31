@@ -51,6 +51,7 @@
         .st-downloading,.st-fetching_metadata{background:rgba(124,92,255,.18);color:#c4b5ff}
         .st-completed{background:rgba(46,229,157,.15);color:#7dffc9}
         .st-paused{background:rgba(255,176,32,.15);color:#ffd27d}
+        .st-ready{background:rgba(0,212,166,.16);color:#5eead4}
         .st-queued{background:rgba(154,167,199,.15);color:#b9c4e2}
         .st-error{background:rgba(255,92,122,.15);color:#ff9db0}
         .dl-item{padding:18px 0;border-bottom:1px solid var(--border)}

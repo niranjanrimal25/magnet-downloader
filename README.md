@@ -82,23 +82,28 @@ Speed is ultimately capped by your connection **and by the swarm**: a torrent wi
 one slow seeder will be slow in any client. Popular torrents with many seeders will
 saturate your line.
 
-### Getting the finished file onto your device (browser / Neat / IDM)
+### Preview first, then download on your device (browser / Neat / IDM)
 
-Downloading a magnet is a two-step flow, because a browser alone can't speak
-BitTorrent:
+By default a magnet is handled in two steps, because a browser alone can't
+speak BitTorrent:
 
-1. **Server fetches the torrent once** — aria2 downloads it to this server's disk
-   (`storage/app/downloads/<hash>/`), fast and resumable.
-2. **You pull the file to your device** — click **⬇ Download to this device** and
-   your browser downloads it directly from the server. Download managers such as
-   **Neat Download Manager, IDM or Free Download Manager** can take over that
-   click automatically (via their browser extension), or use
-   **🔗 Copy direct link**, paste it into the manager (New Task → URL), and it
-   will fetch with resume + multiple parallel connections (the server answers
-   HTTP `Range` requests, `206 Partial Content`, with an ETag).
+1. **Server fetches metadata only** — paste a magnet and aria2 downloads just
+   the `.torrent` metadata (~75 KB), then **pauses** (`pause-metadata`). The
+   page shows one total file — e.g. `movie.mkv · 1.9 GB`, status
+   **Ready to download** — without downloading the torrent on this server.
+2. **You download it on your device**, your choice:
+   - **⬇ Download with Neat / your app ↗** — hands the `magnet:` link to your
+     OS default torrent app; that app fetches it from the swarm directly.
+   - **⬇ .torrent file** — aria2 saved `<infohash>.torrent` from the
+     metadata; download it and open it in Neat, Transmission, qBittorrent…
+   - **…or download via server instead** — untick “Preview first” when adding,
+     or press this button later: aria2 downloads the full torrent to the
+     server, then **⬇ Download to this device** (or 🔗 Copy direct link into
+     Neat/IDM) pulls it over HTTP with resume + parallel connections
+     (`Range`/`206` + ETag supported).
 
-For multi-connection pulls to run in parallel under the dev server, start it
-with workers (macOS/Linux; the Docker image already does this):
+For multi-connection server pulls to run in parallel under the dev server,
+start it with workers (macOS/Linux; the Docker image already does this):
 
 ```bash
 PHP_CLI_SERVER_WORKERS=8 php artisan serve
@@ -107,10 +112,6 @@ PHP_CLI_SERVER_WORKERS=8 php artisan serve
 (Without workers, `php -S` serves one connection at a time and a download
 manager's parallel streams just queue. On Windows the built-in server is
 single-threaded — use Docker for parallel pulls, or a real web server.)
-
-Alternatively, **Open magnet in your downloader ↗** on the download page hands
-the `magnet:` link to your OS default torrent app (Neat etc.) if you'd rather
-skip the server entirely — but then nothing is saved on the server.
 
 ### Useful commands
 

@@ -46,7 +46,10 @@ class DownloadController extends Controller
 
     public function store(StoreDownloadRequest $request, DownloadService $service): RedirectResponse
     {
-        $download = $service->createFromMagnet((string) $request->validated()['magnet']);
+        $download = $service->createFromMagnet(
+            (string) $request->validated()['magnet'],
+            $request->boolean('preview_only', true)
+        );
 
         if ($download->status === DownloadStatus::Queued) {
             // Engine was busy/unreachable during the request — let a
@@ -96,7 +99,9 @@ class DownloadController extends Controller
      */
     public function status(Download $download, DownloadService $service): JsonResponse
     {
-        if ($download->status->isActive() || $download->status === DownloadStatus::Completed) {
+        if ($download->status->isActive()
+            || $download->status === DownloadStatus::Completed
+            || $download->status === DownloadStatus::Ready) {
             try {
                 $service->sync($download);
             } catch (\Throwable $e) {
@@ -202,6 +207,30 @@ class DownloadController extends Controller
         $response->headers->set('Accept-Ranges', 'bytes');
         $response->headers->set('Cache-Control', 'private, max-age=0, must-revalidate');
         $response->headers->set('X-Content-Type-Options', 'nosniff');
+
+        return $response;
+    }
+
+    /**
+     * Download the .torrent file aria2 saved from the magnet metadata.
+     * Open it in any torrent client (Neat Download Manager,
+     * Transmission, qBittorrent...) and THAT app downloads the torrent
+     * directly on the user's device — nothing was downloaded here
+     * beyond the metadata needed to build this file.
+     */
+    public function torrent(Download $download, DownloadService $service): BinaryFileResponse
+    {
+        $path = $service->torrentFilePath($download);
+
+        abort_if($path === null, 404, 'Torrent metadata is not available yet — wait for fetching to finish.');
+
+        $response = response()->file($path, [
+            'Content-Type' => 'application/x-bittorrent',
+            'Content-Disposition' => $this->contentDisposition($download->display_name.'.torrent', false),
+        ]);
+
+        $response->setAutoEtag();
+        $response->headers->set('Accept-Ranges', 'bytes');
 
         return $response;
     }

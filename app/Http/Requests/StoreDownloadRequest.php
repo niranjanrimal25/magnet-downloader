@@ -26,6 +26,9 @@ class StoreDownloadRequest extends FormRequest
     public function rules(): array
     {
         return [
+            // Preview-first is the default (see DownloadService):
+            // server fetches metadata only, user downloads on-device.
+            'preview_only' => ['nullable', 'boolean'],
             'magnet' => [
                 'required',
                 'string',

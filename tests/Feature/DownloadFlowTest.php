@@ -42,7 +42,7 @@ class DownloadFlowTest extends TestCase
         ]);
         $engine->shouldReceive('ensureRunning')->andReturnTrue();
         $engine->shouldReceive('addMagnet')
-            ->with(Mockery::type('string'), Mockery::type('string'))
+            ->with(Mockery::type('string'), Mockery::type('string'), Mockery::any())
             ->andReturn('gid1234567890abcdef');
         $engine->shouldReceive('tellStatus')
             ->with('gid1234567890abcdef')
@@ -160,13 +160,15 @@ class DownloadFlowTest extends TestCase
         );
     }
 
-    public function test_magnet_metadata_gid_hops_to_real_torrent_gid(): void
+    public function test_magnet_metadata_gid_hops_to_real_torrent_gid_and_pauses_for_preview(): void
     {
         // aria2 magnet flow: the first GID downloads only the .torrent
         // metadata (as a "[METADATA]..." pseudo-file) and reports
         // "complete"; the real torrent continues under a NEW GID,
-        // linked via 'followedBy'. The download must end up tracking
-        // the real GID/files — never "completed" at ~75 KB.
+        // linked via 'followedBy'. In preview mode (the default) the
+        // real GID must then be PAUSED on the server — status "ready"
+        // with the total file known (2147483648 bytes), never
+        // "completed" at ~75 KB and never actually downloading here.
         $hash = MagnetUri::parse(self::MAGNET)['info_hash'];
         $dir = storage_path('app/downloads/'.$hash);
         $metadataGid = 'aaaa1111aaaa1111';
@@ -181,9 +183,10 @@ class DownloadFlowTest extends TestCase
         $engine->shouldReceive('globalStat')->andReturn([]);
         $engine->shouldReceive('ensureRunning')->andReturnTrue();
         $engine->shouldReceive('addMagnet')
-            ->with(Mockery::type('string'), Mockery::type('string'))
+            ->with(Mockery::type('string'), Mockery::type('string'), true)
             ->andReturn($metadataGid);
         $engine->shouldReceive('removeResult')->with($metadataGid)->andReturnNull();
+        $engine->shouldReceive('pause')->with($realGid)->andReturnNull();
         $engine->shouldReceive('tellStatus')
             ->with($metadataGid)
             ->andReturn([
@@ -208,30 +211,36 @@ class DownloadFlowTest extends TestCase
                     'selected' => 'true',
                 ]],
             ]);
+        $realActive = [
+            'gid' => $realGid,
+            'status' => 'active',
+            'totalLength' => '2147483648',
+            'completedLength' => '0',
+            'downloadSpeed' => '1048576',
+            'uploadSpeed' => '0',
+            'connections' => '5',
+            'numPeers' => '7',
+            'numSeeders' => '2',
+            'dir' => $dir,
+            'infoHash' => $hash,
+            'following' => $metadataGid,
+            'bittorrent' => ['info' => ['name' => 'Test File', 'mode' => 'single']],
+            'files' => [[
+                'index' => '1',
+                'path' => $dir.'/movie.mkv',
+                'length' => '2147483648',
+                'completedLength' => '0',
+                'selected' => 'true',
+            ]],
+        ];
+        $realPaused = $realActive;
+        $realPaused['status'] = 'paused';
+        $realPaused['downloadSpeed'] = '0';
+        // 1st call (hop): still running. 2nd call (after our preview
+        // pause): paused — that is the status that must be applied.
         $engine->shouldReceive('tellStatus')
             ->with($realGid)
-            ->andReturn([
-                'gid' => $realGid,
-                'status' => 'active',
-                'totalLength' => '2147483648',
-                'completedLength' => '1073741824',
-                'downloadSpeed' => '1048576',
-                'uploadSpeed' => '0',
-                'connections' => '5',
-                'numPeers' => '7',
-                'numSeeders' => '2',
-                'dir' => $dir,
-                'infoHash' => $hash,
-                'following' => $metadataGid,
-                'bittorrent' => ['info' => ['name' => 'Test File', 'mode' => 'single']],
-                'files' => [[
-                    'index' => '1',
-                    'path' => $dir.'/movie.mkv',
-                    'length' => '2147483648',
-                    'completedLength' => '1073741824',
-                    'selected' => 'true',
-                ]],
-            ]);
+            ->andReturnValues([$realActive, $realPaused]);
         $this->app->instance(Aria2Engine::class, $engine);
 
         $this->post('/downloads', ['magnet' => self::MAGNET]);
@@ -239,10 +248,10 @@ class DownloadFlowTest extends TestCase
         $download = Download::query()->first();
         $this->assertNotNull($download);
         $this->assertSame($realGid, $download->engine_gid);
-        $this->assertSame('downloading', $download->status->value);
+        $this->assertSame('ready', $download->status->value);
         $this->assertSame(2147483648, $download->total_bytes);
-        $this->assertSame(1073741824, $download->downloaded_bytes);
-        $this->assertSame(50.0, (float) $download->progress);
+        $this->assertSame(0, $download->downloaded_bytes);
+        $this->assertSame(0.0, (float) $download->progress);
         $this->assertCount(1, $download->files);
         $this->assertSame('movie.mkv', $download->files->first()->name);
     }
@@ -300,5 +309,29 @@ class DownloadFlowTest extends TestCase
         $this->assertStringStartsWith('attachment', $disposition);
         $this->assertStringContainsString('filename="hello.txt"', $disposition);
         $this->assertStringContainsString("filename*=UTF-8''hello.txt", $disposition);
+    }
+
+    public function test_torrent_file_can_be_downloaded_for_use_in_own_client(): void
+    {
+        $this->fakeEngine();
+
+        $hash = MagnetUri::parse(self::MAGNET)['info_hash'];
+        $downloadDir = storage_path('app/downloads/'.$hash);
+        @mkdir($downloadDir, 0775, true);
+        file_put_contents($downloadDir.'/hello.txt', str_repeat('hello magnet ', 160));
+        // aria2 saves metadata as "<infohash>.torrent" in the dir.
+        file_put_contents($downloadDir.'/'.$hash.'.torrent', 'd8:announce35:udp://tracker.test:1337/announce4:infodee');
+
+        $this->post('/downloads', ['magnet' => self::MAGNET]);
+
+        $download = Download::query()->first();
+
+        $response = $this->get(route('downloads.torrent', $download))
+            ->assertOk()
+            ->assertHeader('Content-Type', 'application/x-bittorrent');
+
+        $disposition = (string) $response->headers->get('Content-Disposition');
+        $this->assertStringStartsWith('attachment', $disposition);
+        $this->assertStringContainsString('.torrent', $disposition);
     }
 }

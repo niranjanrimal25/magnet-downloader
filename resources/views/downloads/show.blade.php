@@ -43,13 +43,32 @@
 
         @if($download->status->value === 'fetching_metadata')
             <div class="alert warning" style="margin-top:18px" id="metadata-note">
-                Fetching torrent metadata from peers… the file list, total size and real progress
-                appear as soon as the first pieces arrive. On unpopular torrents this can take a minute.
+                Fetching torrent metadata from peers… the file list and total size appear as soon
+                as the metadata arrives, then it pauses here — the actual download happens on your
+                device. On unpopular torrents this can take a minute.
             </div>
         @endif
 
         @if($download->error_message)
             <div class="alert error" style="margin-top:18px">{{ $download->error_message }}</div>
+        @endif
+
+        @if($download->status->value === 'ready')
+            <div class="alert success" style="margin-top:18px">
+                <strong>✅ Ready — {{ $download->files->count() }} file{{ $download->files->count() === 1 ? '' : 's' }} ·
+                    {{ \App\Models\Download::formatBytes($download->total_bytes) }} total — not downloaded on this server.</strong><br>
+                <span class="small">Download it straight to this device: your app (Neat Download Manager, IDM,
+                Transmission…) fetches it from the swarm, just like opening the magnet there.</span>
+                <div class="row-actions" style="margin-top:12px">
+                    <a class="btn green" href="{{ $download->magnet_uri }}">⬇ Download with Neat / your app ↗</a>
+                    <a class="btn" href="{{ route('downloads.torrent', $download) }}">⬇ .torrent file</a>
+                    <form class="inline" method="POST" action="{{ route('downloads.resume', $download) }}">@csrf
+                        <button class="btn ghost" type="submit">…or download via server instead</button>
+                    </form>
+                </div>
+                <span class="small muted">Neat/IDM tip: “Download with your app” opens the magnet in your default
+                torrent app. The .torrent file works everywhere — download it, then open it in your app.</span>
+            </div>
         @endif
 
         <div class="row-actions">
@@ -99,6 +118,8 @@
                                 <a class="btn green sm" href="{{ route('downloads.files.download', [$download, $file]) }}">⬇ Download to this device</a>
                                 <button type="button" class="btn sm copy-direct-link" data-url="{{ route('downloads.files.download', [$download, $file]) }}">🔗 Copy direct link</button>
                                 <a class="btn ghost sm" href="{{ route('downloads.files.download', [$download, $file]) }}?inline=1" target="_blank" rel="noopener">▶ Stream</a>
+                            @elseif($download->status->value === 'ready')
+                                <span class="muted small">⬆ download via your app (above)</span>
                             @else
                                 <span class="muted small">available when complete</span>
                             @endif

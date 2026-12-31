@@ -22,8 +22,16 @@ class DownloadService
     /**
      * Create (or return the existing) download for a magnet link and
      * hand it to aria2 right away.
+     *
+     * Preview-first (default): aria2 fetches only the .torrent
+     * metadata, then pauses — the server shows one total file (e.g.
+     * "movie.mkv · 1.9 GB") WITHOUT downloading the torrent here.
+     * The user then downloads to their own device via the magnet
+     * link / .torrent file in their browser or downloader (Neat...).
+     * Pass $previewOnly = false to download the full torrent on
+     * this server instead (then serve files from here).
      */
-    public function createFromMagnet(string $rawMagnet): Download
+    public function createFromMagnet(string $rawMagnet, bool $previewOnly = true): Download
     {
         $parsed = MagnetUri::parse($rawMagnet);
 
@@ -45,6 +53,7 @@ class DownloadService
                 'trackers' => $parsed['trackers'],
                 'is_v2' => $parsed['is_v2'],
                 'exact_length' => $parsed['exact_length'],
+                'preview_only' => $previewOnly,
             ],
         ]);
 
@@ -113,7 +122,11 @@ class DownloadService
 
         $magnetUri = MagnetUri::withTrackers($download->magnet_uri, $trackers);
 
-        $gid = $this->engine->addMagnet($magnetUri, (string) $download->save_path);
+            $gid = $this->engine->addMagnet(
+                $magnetUri,
+                (string) $download->save_path,
+                (bool) ($download->metadata['preview_only'] ?? false)
+            );
 
         $download->forceFill([
             'engine_gid' => $gid,
@@ -147,7 +160,15 @@ class DownloadService
 
     public function resume(Download $download): Download
     {
-        $download->forceFill(['error_message' => null])->save();
+        // Resuming means "download the full torrent on this server
+        // now" — cancel preview-only mode so sync won't re-pause it.
+        $metadata = $download->metadata ?? [];
+        $metadata['preview_only'] = false;
+
+        $download->forceFill([
+            'error_message' => null,
+            'metadata' => $metadata,
+        ])->save();
 
         if (! $download->engine_gid) {
             return $this->start($download);
@@ -218,6 +239,7 @@ class DownloadService
         // A genuinely completed download simply re-confirms complete.
         if (! $download->status->isActive()
             && $download->status !== DownloadStatus::Paused
+            && $download->status !== DownloadStatus::Ready
             && $download->status !== DownloadStatus::Completed) {
             return $download;
         }
@@ -288,6 +310,23 @@ class DownloadService
             $status = $next;
         }
 
+        // Preview mode backup: aria2's pause-metadata should already
+        // have paused the real GID, but if this aria2 build ignored it
+        // and the torrent started running, pause it now that we have
+        // the real file list — before applying status, so the page
+        // goes straight to "Ready" with the total size known.
+        if ($this->shouldPauseForPreview($download, $status)) {
+            try {
+                $this->engine->pause((string) $download->engine_gid);
+                $pausedStatus = $this->engine->tellStatus((string) $download->engine_gid);
+                if (is_array($pausedStatus)) {
+                    $status = $pausedStatus;
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Could not pause preview download '.$download->id.': '.$e->getMessage());
+            }
+        }
+
         $this->applyStatus($download, $status);
 
         return $download->refresh();
@@ -300,6 +339,7 @@ class DownloadService
                 DownloadStatus::Queued->value,
                 DownloadStatus::FetchingMetadata->value,
                 DownloadStatus::Downloading->value,
+                DownloadStatus::Ready->value,
             ])
             ->get();
 
@@ -387,6 +427,67 @@ class DownloadService
 
     // -- Internals ------------------------------------------------------------
 
+    /**
+     * Preview mode: metadata is in (real file list known) but aria2
+     * is running the torrent anyway — pause it so nothing downloads
+     * on this server beyond the metadata.
+     */
+    private function shouldPauseForPreview(Download $download, array $status): bool
+    {
+        if (! ($download->metadata['preview_only'] ?? false)) {
+            return false;
+        }
+
+        if (! in_array($status['status'] ?? '', ['active', 'waiting'], true)) {
+            return false;
+        }
+
+        $files = is_array($status['files'] ?? null) ? $status['files'] : [];
+
+        foreach ($files as $file) {
+            if (is_array($file) && ! str_starts_with(basename((string) ($file['path'] ?? '')), '[METADATA]')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Path to the .torrent file aria2 saved for this magnet
+     * ("<infohash>.torrent" in the download directory), if present.
+     * Serving this lets the user's own client (Neat, Transmission,
+     * qBittorrent...) download the torrent directly on their device.
+     */
+    public function torrentFilePath(Download $download): ?string
+    {
+        $base = realpath((string) $download->save_path);
+        if ($base === false) {
+            return null;
+        }
+
+        $candidates = [
+            $base.DIRECTORY_SEPARATOR.$download->info_hash.'.torrent',
+        ];
+
+        foreach (glob($base.DIRECTORY_SEPARATOR.'*.torrent') ?: [] as $found) {
+            $candidates[] = $found;
+        }
+        foreach (glob($base.DIRECTORY_SEPARATOR.'*'.DIRECTORY_SEPARATOR.'*.torrent') ?: [] as $found) {
+            $candidates[] = $found;
+        }
+
+        foreach (array_unique($candidates) as $candidate) {
+            $real = realpath($candidate);
+            if ($real !== false && is_file($real)
+                && ($real === $base || str_starts_with($real, $base.DIRECTORY_SEPARATOR))) {
+                return $real;
+            }
+        }
+
+        return null;
+    }
+
     private function applyStatus(Download $download, array $status): void
     {
         $ariaStatus = (string) ($status['status'] ?? 'active');
@@ -412,6 +513,13 @@ class DownloadService
         // Never mark complete on the metadata phase alone.
         if ($mapped === DownloadStatus::Completed && $files === []) {
             $mapped = DownloadStatus::FetchingMetadata;
+        }
+
+        // Preview mode: a paused torrent with metadata known is
+        // "Ready" — the user downloads it on their own device.
+        if ($mapped === DownloadStatus::Paused
+            && ($download->metadata['preview_only'] ?? false)) {
+            $mapped = DownloadStatus::Ready;
         }
 
         if ($files !== []) {

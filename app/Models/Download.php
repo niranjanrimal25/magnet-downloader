@@ -138,6 +138,7 @@ class Download extends Model
             'eta_formatted' => self::formatDuration($this->eta_seconds),
             'error_message' => $this->error_message,
             'completed_at' => $this->completed_at?->toIso8601String(),
+            'torrent_url' => route('downloads.torrent', $this),
             'files' => $this->relationLoaded('files')
                 ? $this->files->map(fn (DownloadFile $file) => $file->toArrayForDownload($this))->values()
                 : [],
