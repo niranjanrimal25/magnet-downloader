@@ -6,10 +6,10 @@
     <section class="card">
         <h1>Download from a magnet link</h1>
         <p class="muted" style="margin:0;line-height:1.6">
-            Paste any <b>magnet:?xt=…</b> link. The server fetches just the metadata and shows
-            you <b>one total file</b> (e.g. <span class="mono">movie.mkv · 1.9 GB</span>) —
-            it does <b>not</b> download the torrent here. Then <b>you</b> download it to this
-            device with your browser or any app (Neat Download Manager, IDM…).
+            Paste any <b>magnet:?xt=…</b> link and press Download. The server downloads the torrent
+            (all pieces, any size — e.g. <span class="mono">movie.mkv · 1.9 GB</span>), and when it
+            reaches 100% you press <b>Download</b> once more and the <b>whole file downloads directly
+            in your browser</b> — no extra app or .torrent file needed.
         </p>
 
         <form class="magnet-form" method="POST" action="{{ route('downloads.store') }}" id="magnet-form">
@@ -17,11 +17,11 @@
             <textarea name="magnet" id="magnet-input" placeholder="magnet:?xt=urn:btih:…&amp;dn=…" required autofocus>{{ old('magnet') }}</textarea>
             <input type="hidden" name="preview_only" value="0">
             <label class="small muted" style="flex:1 1 100%">
-                <input type="checkbox" name="preview_only" value="1" checked>
-                Preview first on the server (recommended) — then download on this device.
-                Untick to download the full torrent on the server instead.
+                <input type="checkbox" name="preview_only" value="1">
+                Preview only: show the file + total size (e.g. 1.9 GB) without downloading on the server,
+                then download on this device with Neat/your app instead of the browser.
             </label>
-            <button class="btn primary" type="submit" style="font-size:16px;padding:14px 26px">⬇ Get file info</button>
+            <button class="btn primary" type="submit" style="font-size:16px;padding:14px 26px">⬇ Download</button>
             <button class="btn ghost" type="button" id="paste-btn">Paste from clipboard</button>
         </form>
         <p class="small muted" style="margin:10px 0 0">

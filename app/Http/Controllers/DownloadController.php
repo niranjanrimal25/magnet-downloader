@@ -46,9 +46,11 @@ class DownloadController extends Controller
 
     public function store(StoreDownloadRequest $request, DownloadService $service): RedirectResponse
     {
+        $previewOnly = $request->boolean('preview_only', false);
+
         $download = $service->createFromMagnet(
             (string) $request->validated()['magnet'],
-            $request->boolean('preview_only', true)
+            $previewOnly
         );
 
         if ($download->status === DownloadStatus::Queued) {
@@ -70,7 +72,9 @@ class DownloadController extends Controller
 
         return redirect()
             ->route('downloads.show', $download)
-            ->with('success', 'Magnet added — downloading now.');
+            ->with('success', $previewOnly
+                ? 'Magnet added — fetching metadata only (preview).'
+                : 'Magnet added — downloading on the server now. When it reaches 100%, press Download and the whole file comes down in your browser.');
     }
 
     public function show(Download $download, DownloadService $service): View

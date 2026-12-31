@@ -66,17 +66,18 @@
             <div class="alert success" style="margin-top:18px">
                 <strong>✅ Ready — {{ $download->files->count() }} file{{ $download->files->count() === 1 ? '' : 's' }} ·
                     {{ \App\Models\Download::formatBytes($download->total_bytes) }} total — not downloaded on this server.</strong><br>
-                <span class="small">Download it straight to this device: your app (Neat Download Manager, IDM,
-                Transmission…) fetches it from the swarm, just like opening the magnet there.</span>
+                <span class="small">Press the green button: the server downloads the torrent first,
+                then <b>this browser automatically downloads the whole file</b> ({{\App\Models\Download::formatBytes($download->total_bytes)}})
+                as soon as it reaches 100%. No Neat/.torrent step needed.</span>
                 <div class="row-actions" style="margin-top:12px">
-                    <form class="inline" method="POST" action="{{ route('downloads.open-in-app', $download) }}">@csrf
-                        <button class="btn green" type="submit">⬇ Download in Neat on this Mac</button>
-                    </form>
-                    <a class="btn magnet-handoff" href="{{ $download->magnet_uri }}">Open magnet link ↗</a>
-                    <a class="btn" href="{{ route('downloads.torrent', $download) }}">⬇ .torrent file only</a>
                     <form class="inline" method="POST" action="{{ route('downloads.resume', $download) }}">@csrf
-                        <button class="btn ghost" type="submit">…or download via server instead</button>
+                        <button class="btn green browser-whole-download" type="submit">⬇ Download whole file in browser · {{\App\Models\Download::formatBytes($download->total_bytes)}}</button>
                     </form>
+                    <form class="inline" method="POST" action="{{ route('downloads.open-in-app', $download) }}">@csrf
+                        <button class="btn ghost sm" type="submit">Open in Neat on this Mac</button>
+                    </form>
+                    <a class="btn ghost sm magnet-handoff" href="{{ $download->magnet_uri }}">Open magnet link ↗</a>
+                    <a class="btn ghost sm" href="{{ route('downloads.torrent', $download) }}">⬇ .torrent file only</a>
                 </div>
                 <span class="small muted">Why the <span class="mono">.torrent</span> file alone looked “wrong”:
                 it is <b>not</b> the movie — it's a small instruction file (names, sizes, piece hashes, trackers).
@@ -138,7 +139,7 @@
                         <td style="white-space:nowrap">{{ \App\Models\Download::formatBytes($file->completed_bytes) }}</td>
                         <td style="white-space:nowrap;text-align:right">
                             @if($download->isCompleted())
-                                <a class="btn green sm" href="{{ route('downloads.files.download', [$download, $file]) }}">⬇ Download to this device</a>
+                                <a class="btn green sm file-download-link" href="{{ route('downloads.files.download', [$download, $file]) }}">⬇ Download whole file in browser · {{ \App\Models\Download::formatBytes($file->size) }}</a>
                                 <button type="button" class="btn sm copy-direct-link" data-url="{{ route('downloads.files.download', [$download, $file]) }}">🔗 Copy direct link</button>
                                 <a class="btn ghost sm" href="{{ route('downloads.files.download', [$download, $file]) }}?inline=1" target="_blank" rel="noopener">▶ Stream</a>
                             @elseif($download->status->value === 'ready')
@@ -168,8 +169,46 @@
     const downloadId = {{ $download->id }};
     const statusUrl = @json(route('downloads.status', $download));
     const torrentUrl = @json(route('downloads.torrent', $download));
+
+    // One-click whole-file download: when the user presses
+    // "Download whole file in browser" on a Ready (preview) entry,
+    // remember it. The server then fetches the torrent; the moment
+    // polling sees 100%, automatically start the browser download
+    // of the finished file — no second click, no Neat/.torrent step.
+    const autoKey = 'magnet-autodownload-' + downloadId;
+    document.querySelectorAll('.browser-whole-download').forEach(btn => {
+        btn.addEventListener('click', () => {
+            try { localStorage.setItem(autoKey, '1'); } catch (e) { /* private mode */ }
+        });
+    });
+
+    function maybeAutoDownload(files) {
+        let wanted = false;
+        try { wanted = localStorage.getItem(autoKey) === '1'; } catch (e) { /* ignore */ }
+        if (!wanted || !files) return false;
+
+        const file = files.find(f => f.download_url);
+        if (!file) return false;
+
+        try { localStorage.removeItem(autoKey); } catch (e) { /* ignore */ }
+
+        const a = document.createElement('a');
+        a.href = file.download_url;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return true;
+    }
+
     let currentStatus = @json($download->status->value);
     const isActiveInitially = @json($download->status->isActive());
+
+    // Returning to an already-completed page with a pending
+    // auto-download (e.g. the tab was closed mid-fetch): fire once.
+    if (currentStatus === 'completed') {
+        const link = document.querySelector('.file-download-link');
+        if (link) maybeAutoDownload([{ download_url: link.href }]);
+    }
 
     // "Download with your app": navigate to the magnet: link so the OS
     // opens the default torrent app (Neat...) — BUT only if some app has
@@ -264,7 +303,15 @@
 
             // Reload once when it finishes (or fails) so the file
             // download/stream buttons rendered server-side appear.
-            if (wasActive && !nowActive) { location.reload(); return; }
+            // If the user asked for the whole file in the browser,
+            // start that download first, then reload a moment later.
+            if (wasActive && !nowActive) {
+                if (d.status === 'completed' && maybeAutoDownload(d.files)) {
+                    setTimeout(() => location.reload(), 1200);
+                    return;
+                }
+                location.reload(); return;
+            }
             // Also reload when we transition from fetching_metadata ->
             // downloading so the file list shows up promptly.
             if (nowActive && d.files && d.files.length > 0 && document.querySelectorAll('tbody tr').length === 0) {

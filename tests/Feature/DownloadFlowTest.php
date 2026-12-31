@@ -111,6 +111,12 @@ class DownloadFlowTest extends TestCase
             ->assertOk()
             ->assertJsonPath('status', 'completed')
             ->assertJsonPath('progress', 100);
+
+        // Completed page: one-click whole-file browser download.
+        $this->get(route('downloads.show', $download))
+            ->assertOk()
+            ->assertSee('Download whole file in browser')
+            ->assertSee('file-download-link');
     }
 
     public function test_duplicate_magnet_returns_existing_download(): void
@@ -243,7 +249,8 @@ class DownloadFlowTest extends TestCase
             ->andReturnValues([$realActive, $realPaused]);
         $this->app->instance(Aria2Engine::class, $engine);
 
-        $this->post('/downloads', ['magnet' => self::MAGNET]);
+        // Preview mode is now opt-in (checkbox): ask for it explicitly.
+        $this->post('/downloads', ['magnet' => self::MAGNET, 'preview_only' => '1']);
 
         $download = Download::query()->first();
         $this->assertNotNull($download);
@@ -255,9 +262,12 @@ class DownloadFlowTest extends TestCase
         $this->assertCount(1, $download->files);
         $this->assertSame('movie.mkv', $download->files->first()->name);
 
-        // The Ready page offers the on-device download actions.
+        // The Ready page offers the browser whole-file download first,
+        // with Neat/.torrent as secondary options.
         $this->get(route('downloads.show', $download))
             ->assertOk()
+            ->assertSee('Download whole file in browser')
+            ->assertSee('browser-whole-download')
             ->assertSee('Download in Neat on this Mac')
             ->assertSee('magnet-handoff')
             ->assertSee('.torrent file');

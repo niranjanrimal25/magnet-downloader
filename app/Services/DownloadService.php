@@ -24,15 +24,17 @@ class DownloadService
      * Create (or return the existing) download for a magnet link and
      * hand it to aria2 right away.
      *
-     * Preview-first (default): aria2 fetches only the .torrent
+     * Default: aria2 downloads the full torrent on this server
+     * (16 parallel connections, resumable), then the finished file
+     * is served straight to the user's browser/download manager.
+     *
+     * Preview-only (opt-in): aria2 fetches only the .torrent
      * metadata, then pauses — the server shows one total file (e.g.
-     * "movie.mkv · 1.9 GB") WITHOUT downloading the torrent here.
-     * The user then downloads to their own device via the magnet
-     * link / .torrent file in their browser or downloader (Neat...).
-     * Pass $previewOnly = false to download the full torrent on
-     * this server instead (then serve files from here).
+     * "movie.mkv · 1.9 GB") WITHOUT downloading the torrent here,
+     * and the user downloads it on their own device via the magnet
+     * link / .torrent file in their own app (Neat...).
      */
-    public function createFromMagnet(string $rawMagnet, bool $previewOnly = true): Download
+    public function createFromMagnet(string $rawMagnet, bool $previewOnly = false): Download
     {
         $parsed = MagnetUri::parse($rawMagnet);
 
