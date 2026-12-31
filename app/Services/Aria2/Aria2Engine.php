@@ -30,24 +30,61 @@ class Aria2Engine
 
     public function binaryPath(): ?string
     {
+        $isWindows = DIRECTORY_SEPARATOR === '\\';
+
         $configured = config('magnet.binary');
-        if (is_string($configured) && $configured !== '') {
-            return is_executable($configured) ? $configured : null;
+        if (is_string($configured) && trim($configured) !== '') {
+            $configured = trim($configured);
+
+            if ($this->isBinaryFile($configured)) {
+                return $configured;
+            }
+
+            // Wrong/stale path in .env — fall through to auto-detection
+            // instead of failing every download.
         }
 
-        $candidates = ['/usr/bin/aria2c', '/usr/local/bin/aria2c', '/opt/homebrew/bin/aria2c', '/usr/local/opt/aria2/bin/aria2c'];
+        $exe = $isWindows ? 'aria2c.exe' : 'aria2c';
+
+        $candidates = [
+            '/usr/bin/aria2c',
+            '/usr/local/bin/aria2c',
+            '/opt/homebrew/bin/aria2c',
+            '/usr/local/opt/aria2/bin/aria2c',
+            // Common Windows install locations (Chocolatey, Scoop, manual, winget)
+            'C:/ProgramData/chocolatey/bin/'.$exe,
+            (getenv('USERPROFILE') ?: 'C:/Users').'/scoop/apps/aria2/current/'.$exe,
+            (getenv('ProgramFiles') ?: 'C:/Program Files').'/aria2/'.$exe,
+        ];
 
         foreach ($candidates as $candidate) {
-            if (is_executable($candidate)) {
+            if ($this->isBinaryFile($candidate)) {
                 return $candidate;
             }
         }
 
-        $which = new Process(['which', 'aria2c']);
-        $which->run();
-        $path = trim($which->getOutput());
+        // PATH lookup: `where` on Windows, `which` everywhere else.
+        $lookup = new Process($isWindows ? ['where', 'aria2c'] : ['which', 'aria2c']);
+        $lookup->run();
+        $path = strtok(trim($lookup->getOutput()), "\r\n"); // `where` can list several matches
 
-        return ($which->isSuccessful() && $path !== '' && is_executable($path)) ? $path : null;
+        return ($lookup->isSuccessful() && is_string($path) && $path !== '' && $this->isBinaryFile($path))
+            ? $path
+            : null;
+    }
+
+    private function isBinaryFile(string $path): bool
+    {
+        if (! is_file($path)) {
+            return false;
+        }
+
+        // is_executable() is unreliable for .exe files on Windows.
+        if (DIRECTORY_SEPARATOR === '\\') {
+            return str_ends_with(strtolower($path), '.exe') || is_executable($path);
+        }
+
+        return is_executable($path);
     }
 
     public function isInstalled(): bool
@@ -59,7 +96,9 @@ class Aria2Engine
     {
         return 'The aria2 download engine is not installed. Install it with '
             .'“sudo apt install aria2” (Debian/Ubuntu), “brew install aria2” (macOS), '
-            .'or run the app with Docker: “docker compose up”.';
+            .'“winget install aria2.aria2” / “choco install aria2” (Windows), '
+            .'or run the app with Docker: “docker compose up”. '
+            .'If aria2 is installed but not detected, set MAGNET_ARIA2_BINARY to its full path in .env.';
     }
 
     // -- Daemon lifecycle ---------------------------------------------------
