@@ -201,7 +201,7 @@ class DownloadService
     public function sync(Download $download): Download
     {
         if (! $download->engine_gid) {
-            if ($download->status->isActive()) {
+            if ($download->status->isActive() || $this->isMetadataOnlyCompletion($download)) {
                 try {
                     return $this->start($download);
                 } catch (\Throwable) {
@@ -212,7 +212,13 @@ class DownloadService
             return $download;
         }
 
-        if (! $download->status->isActive() && $download->status !== DownloadStatus::Paused) {
+        // Completed is allowed through so a download falsely marked
+        // complete during aria2's metadata phase can self-heal by
+        // following followedBy to the real torrent GID (see below).
+        // A genuinely completed download simply re-confirms complete.
+        if (! $download->status->isActive()
+            && $download->status !== DownloadStatus::Paused
+            && $download->status !== DownloadStatus::Completed) {
             return $download;
         }
 
@@ -235,7 +241,8 @@ class DownloadService
         if ($status === null) {
             // aria2 restarted and forgot this GID. Re-add the magnet —
             // aria2 resumes from the partial files already on disk.
-            if ($download->status->isActive()) {
+            // (Also for a false "completed" that only ever got metadata.)
+            if ($download->status->isActive() || $this->isMetadataOnlyCompletion($download)) {
                 $download->engine_gid = null;
                 $download->save();
 
@@ -247,6 +254,38 @@ class DownloadService
             }
 
             return $download;
+        }
+
+        // aria2 magnet flow: the GID we added first downloads only the
+        // .torrent metadata (single "[METADATA]..." pseudo-file), then
+        // aria2 starts a NEW GID for the real torrent and exposes it as
+        // 'followedBy' on the metadata GID. Switch our stored GID to
+        // the real one and continue with its status in this same sync.
+        for ($hop = 0; $hop < 3; $hop++) {
+            $followedBy = $status['followedBy'] ?? null;
+            if (is_array($followedBy)) {
+                $followedBy = $followedBy[0] ?? null;
+            }
+
+            if (! is_string($followedBy) || $followedBy === '' || $followedBy === $download->engine_gid) {
+                break;
+            }
+
+            $metadataGid = (string) $download->engine_gid;
+            $download->forceFill(['engine_gid' => $followedBy])->save();
+            $this->engine->removeResult($metadataGid);
+
+            try {
+                $next = $this->engine->tellStatus($followedBy);
+            } catch (\Throwable) {
+                break;
+            }
+
+            if ($next === null) {
+                break;
+            }
+
+            $status = $next;
         }
 
         $this->applyStatus($download, $status);
@@ -264,11 +303,44 @@ class DownloadService
             ])
             ->get();
 
-        foreach ($downloads as $download) {
+        // Self-heal downloads falsely marked complete during aria2's
+        // magnet-metadata phase (only a [METADATA] pseudo-file, or no
+        // files at all): syncing follows followedBy to the real GID.
+        $stuckCompleted = Download::query()
+            ->where('status', DownloadStatus::Completed->value)
+            ->with('files')
+            ->get()
+            ->filter(fn (Download $d) => $this->isMetadataOnlyCompletion($d));
+
+        $all = $downloads->concat($stuckCompleted)->unique('id');
+
+        foreach ($all as $download) {
             $this->sync($download);
         }
 
-        return $downloads->count();
+        return $all->count();
+    }
+
+    /**
+     * True when a "completed" download never actually got torrent
+     * content — its only file(s) are aria2's [METADATA] placeholder,
+     * or it has no files at all (pre-fix metadata-phase race).
+     */
+    private function isMetadataOnlyCompletion(Download $download): bool
+    {
+        if ($download->status !== DownloadStatus::Completed) {
+            return false;
+        }
+
+        $files = $download->files;
+
+        if ($files->isEmpty()) {
+            return true;
+        }
+
+        return $files->every(
+            fn (DownloadFile $file) => str_starts_with(basename($file->path), '[METADATA]')
+        );
     }
 
     // -- Files on disk --------------------------------------------------------
@@ -318,21 +390,45 @@ class DownloadService
     private function applyStatus(Download $download, array $status): void
     {
         $ariaStatus = (string) ($status['status'] ?? 'active');
-        $files = is_array($status['files'] ?? null) ? $status['files'] : [];
+        $allFiles = is_array($status['files'] ?? null) ? $status['files'] : [];
         $btInfo = is_array($status['bittorrent']['info'] ?? null) ? $status['bittorrent']['info'] : [];
 
-        $hasMetadata = $files !== [] || ($btInfo['name'] ?? '') !== '' || (int) ($status['totalLength'] ?? 0) > 0;
+        // aria2's magnet flow starts with a temporary metadata-only
+        // download whose single "file" is a synthetic [METADATA]...
+        // placeholder (~75 KB of .torrent data). It is NOT torrent
+        // content: exclude it from files, totals and completion.
+        $files = array_values(array_filter(
+            $allFiles,
+            fn (mixed $f) => is_array($f) && ! str_starts_with(basename((string) ($f['path'] ?? '')), '[METADATA]')
+        ));
+
+        $hasMetadata = $files !== []
+            || ($btInfo['name'] ?? '') !== ''
+            || ($btInfo['mode'] ?? '') !== ''
+            || ! empty($status['followedBy']);
+
         $mapped = DownloadStatus::fromAria2($ariaStatus, $hasMetadata);
 
-        $total = (int) ($status['totalLength'] ?? 0);
-        if ($total === 0 && $files !== []) {
-            $total = array_sum(array_map(
-                fn (array $f) => (int) ($f['length'] ?? 0),
-                $files
-            ));
+        // Never mark complete on the metadata phase alone.
+        if ($mapped === DownloadStatus::Completed && $files === []) {
+            $mapped = DownloadStatus::FetchingMetadata;
         }
 
-        $downloaded = (int) ($status['completedLength'] ?? 0);
+        if ($files !== []) {
+            $total = (int) ($status['totalLength'] ?? 0);
+            if ($total === 0) {
+                $total = array_sum(array_map(
+                    fn (array $f) => (int) ($f['length'] ?? 0),
+                    $files
+                ));
+            }
+            $downloaded = (int) ($status['completedLength'] ?? 0);
+        } else {
+            // No real files (yet): keep whatever we already know
+            // instead of adopting the metadata phase's small totals.
+            $total = (int) $download->total_bytes;
+            $downloaded = (int) $download->downloaded_bytes;
+        }
         $speed = (int) ($status['downloadSpeed'] ?? 0);
 
         $progress = $total > 0

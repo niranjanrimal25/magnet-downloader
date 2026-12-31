@@ -34,7 +34,10 @@ enum DownloadStatus: string
     public static function fromAria2(string $status, bool $hasMetadata): self
     {
         return match ($status) {
-            'complete' => self::Completed,
+            // A magnet's temporary [METADATA] GID also reports
+            // "complete" when only the .torrent metadata arrived.
+            // Without real metadata/content that is NOT completion.
+            'complete' => $hasMetadata ? self::Completed : self::FetchingMetadata,
             'paused' => self::Paused,
             'error', 'removed' => self::Error,
             'waiting' => $hasMetadata ? self::Queued : self::FetchingMetadata,

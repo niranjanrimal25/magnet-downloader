@@ -291,6 +291,11 @@ class Aria2Engine
             'downloadSpeed', 'uploadSpeed', 'connections',
             'numPeers', 'numSeeders', 'dir', 'files', 'infoHash',
             'errorCode', 'errorMessage', 'bittorrent',
+            // Magnet flow: addUri creates a metadata-only GID first;
+            // aria2 then starts a NEW GID for the real torrent. The
+            // metadata GID carries 'followedBy' (new GID), the real
+            // one carries 'following' (metadata GID).
+            'followedBy', 'following',
         ];
 
         try {
@@ -340,6 +345,20 @@ class Aria2Engine
         try {
             $this->rpc('aria2.removeDownloadResult', [$gid]);
         } catch (Aria2RpcException) {
+        }
+    }
+
+    /**
+     * Clear a finished/stopped download result (e.g. aria2's temporary
+     * magnet-metadata GID after we followed over to the real GID), so
+     * it does not linger or get resurrected from the session file.
+     */
+    public function removeResult(string $gid): void
+    {
+        try {
+            $this->rpc('aria2.removeDownloadResult', [$gid]);
+        } catch (Aria2RpcException) {
+            // Already gone — nothing to do.
         }
     }
 

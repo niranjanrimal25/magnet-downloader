@@ -68,6 +68,7 @@ class DownloadFlowTest extends TestCase
                 ]],
             ]);
         $engine->shouldReceive('remove')->andReturnNull();
+        $engine->shouldReceive('removeResult')->andReturnNull();
         $engine->shouldReceive('pause')->andReturnNull();
         $engine->shouldReceive('resume')->andReturnNull();
 
@@ -157,5 +158,92 @@ class DownloadFlowTest extends TestCase
             'inline',
             (string) $inline->headers->get('Content-Disposition')
         );
+    }
+
+    public function test_magnet_metadata_gid_hops_to_real_torrent_gid(): void
+    {
+        // aria2 magnet flow: the first GID downloads only the .torrent
+        // metadata (as a "[METADATA]..." pseudo-file) and reports
+        // "complete"; the real torrent continues under a NEW GID,
+        // linked via 'followedBy'. The download must end up tracking
+        // the real GID/files — never "completed" at ~75 KB.
+        $hash = MagnetUri::parse(self::MAGNET)['info_hash'];
+        $dir = storage_path('app/downloads/'.$hash);
+        $metadataGid = 'aaaa1111aaaa1111';
+        $realGid = 'bbbb2222bbbb2222';
+
+        $engine = Mockery::mock(Aria2Engine::class);
+        $engine->shouldReceive('downloadPath')->andReturn(storage_path('app/downloads'));
+        $engine->shouldReceive('isInstalled')->andReturn(true);
+        $engine->shouldReceive('isRunning')->andReturn(true);
+        $engine->shouldReceive('binaryPath')->andReturn('/usr/bin/aria2c');
+        $engine->shouldReceive('version')->andReturn(['version' => '1.37.0']);
+        $engine->shouldReceive('globalStat')->andReturn([]);
+        $engine->shouldReceive('ensureRunning')->andReturnTrue();
+        $engine->shouldReceive('addMagnet')
+            ->with(Mockery::type('string'), Mockery::type('string'))
+            ->andReturn($metadataGid);
+        $engine->shouldReceive('removeResult')->with($metadataGid)->andReturnNull();
+        $engine->shouldReceive('tellStatus')
+            ->with($metadataGid)
+            ->andReturn([
+                'gid' => $metadataGid,
+                'status' => 'complete',
+                'totalLength' => '74990',
+                'completedLength' => '74990',
+                'downloadSpeed' => '0',
+                'uploadSpeed' => '0',
+                'connections' => '0',
+                'numPeers' => '0',
+                'numSeeders' => '0',
+                'dir' => $dir,
+                'infoHash' => $hash,
+                'followedBy' => $realGid,
+                'bittorrent' => ['info' => []],
+                'files' => [[
+                    'index' => '1',
+                    'path' => $dir.'/[METADATA]Test+File',
+                    'length' => '74990',
+                    'completedLength' => '74990',
+                    'selected' => 'true',
+                ]],
+            ]);
+        $engine->shouldReceive('tellStatus')
+            ->with($realGid)
+            ->andReturn([
+                'gid' => $realGid,
+                'status' => 'active',
+                'totalLength' => '2147483648',
+                'completedLength' => '1073741824',
+                'downloadSpeed' => '1048576',
+                'uploadSpeed' => '0',
+                'connections' => '5',
+                'numPeers' => '7',
+                'numSeeders' => '2',
+                'dir' => $dir,
+                'infoHash' => $hash,
+                'following' => $metadataGid,
+                'bittorrent' => ['info' => ['name' => 'Test File', 'mode' => 'single']],
+                'files' => [[
+                    'index' => '1',
+                    'path' => $dir.'/movie.mkv',
+                    'length' => '2147483648',
+                    'completedLength' => '1073741824',
+                    'selected' => 'true',
+                ]],
+            ]);
+        $this->app->instance(Aria2Engine::class, $engine);
+
+        $this->post('/downloads', ['magnet' => self::MAGNET]);
+
+        $download = Download::query()->first();
+        $this->assertNotNull($download);
+        $this->assertSame($realGid, $download->engine_gid);
+        $this->assertSame('downloading', $download->status->value);
+        $this->assertSame(2147483648, $download->total_bytes);
+        $this->assertSame(1073741824, $download->downloaded_bytes);
+        $this->assertSame(50.0, (float) $download->progress);
+        $this->assertCount(1, $download->files);
+        $this->assertSame('movie.mkv', $download->files->first()->name);
     }
 }

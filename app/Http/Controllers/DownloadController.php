@@ -72,7 +72,10 @@ class DownloadController extends Controller
 
     public function show(Download $download, DownloadService $service): View
     {
-        if ($download->status->isActive() || $download->status === DownloadStatus::Paused) {
+        // Sync for every status except Error — including Completed, so a
+        // download falsely marked complete during aria2's magnet
+        // metadata phase self-heals (followedBy -> real GID) on page load.
+        if ($download->status !== DownloadStatus::Error) {
             try {
                 $service->sync($download);
             } catch (\Throwable) {
@@ -93,7 +96,7 @@ class DownloadController extends Controller
      */
     public function status(Download $download, DownloadService $service): JsonResponse
     {
-        if ($download->status->isActive()) {
+        if ($download->status->isActive() || $download->status === DownloadStatus::Completed) {
             try {
                 $service->sync($download);
             } catch (\Throwable $e) {
