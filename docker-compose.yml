@@ -1,0 +1,22 @@
+services:
+  app:
+    build: .
+    container_name: magnet-downloader
+    ports:
+      - "8000:8000"      # web UI
+      # BitTorrent peer port (helps peers connect to you = faster downloads)
+      - "6881:6881/tcp"
+      - "6881:6881/udp"
+    environment:
+      # 0 = unlimited, use your full connection speed. Set a value
+      # (bytes/sec) here to cap it, e.g. MAGNET_MAX_DOWNLOAD_LIMIT=10485760
+      MAGNET_MAX_DOWNLOAD_LIMIT: "0"
+      MAGNET_MAX_CONCURRENT_DOWNLOADS: "3"
+      MAGNET_CONNECTIONS_PER_SERVER: "16"
+      MAGNET_SPLIT: "16"
+    volumes:
+      # Downloaded files persist on your machine, in ./data/downloads
+      - ./data/downloads:/var/www/html/storage/app/downloads
+      # Database (download history/progress) persists too
+      - ./data/db:/var/www/html/database
+    restart: unless-stopped

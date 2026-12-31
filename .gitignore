@@ -25,3 +25,11 @@ _ide_helper.php
 Homestead.json
 Homestead.yaml
 Thumbs.db
+
+# Magnet downloads & aria2 session (local data, never commit)
+/storage/app/downloads/*
+!/storage/app/downloads/.gitkeep
+/storage/app/aria2/*
+!/storage/app/aria2/.gitkeep
+/database/*.sqlite3
+/database/database.sqlite

@@ -1,58 +1,137 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# 🧲 Magnet Downloader (Laravel + aria2)
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Paste a magnet link → the file downloads on your server as fast as the swarm allows →
+download or stream it from your browser. **Any size**: 10 MB or 100 GB makes no difference
+to PHP, because the actual downloading is done by a dedicated engine (`aria2c`) writing
+straight to disk in the background.
 
-## About Laravel
-
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
-
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
-
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
-
-## Learning Laravel
-
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
-
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
-
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
-
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
+## Quick start — Docker (recommended, everything included)
 
 ```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
+docker compose up --build
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+Open <http://localhost:8000>, paste a magnet link, hit **Download**.
 
-## Contributing
+Downloaded files persist in `./data/downloads`, the database in `./data/db`.
+To stop: `docker compose down`.
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+## Quick start — manual (PHP + aria2 on your machine)
 
-## Code of Conduct
+Requirements: PHP 8.3+, Composer, SQLite, and the **aria2** binary.
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+```bash
+# 1. Install aria2 (the download engine)
+sudo apt install aria2          # Debian / Ubuntu
+brew install aria2              # macOS
+# Windows: use the Docker quick start above
 
-## Security Vulnerabilities
+# 2. Install & configure the app
+composer install
+cp .env.example .env
+php artisan key:generate
+touch database/database.sqlite
+php artisan migrate
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+# 3. (optional but recommended) check everything is wired up
+php artisan magnet:doctor
 
-## License
+# 4. Run it  ( terminal 1: web server · terminal 2: keep progress updated )
+php artisan serve
+php artisan schedule:work       # or run `php artisan magnet:sync` every minute via cron
+```
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+Then open <http://localhost:8000>. You do **not** need a queue worker for normal use —
+downloads start immediately in the request and are kept in sync by the scheduler
+(and by the progress page itself while you watch it). A queue worker
+(`php artisan queue:work`) is only used as a fallback retry path.
+
+## How it works
+
+```
+Browser ──paste magnet──▶ Laravel ──JSON-RPC──▶ aria2c daemon ──BitTorrent──▶ peers
+                            ▲                       │
+                            └──── status/files ─────┘        writes files to
+                            ▲                                storage/app/downloads/<hash>/
+              progress polling (every 2s)
+Browser ◀── streamed file (HTTP Range) ── Laravel ◀── disk
+```
+
+| Piece | File |
+|---|---|
+| Magnet parsing (v1 hex/base32, v2, `dn`, all `tr=` trackers, `xl`) | `app/Support/MagnetUri.php` |
+| Download engine client + auto-starting the aria2 daemon | `app/Services/Aria2/Aria2Engine.php` |
+| Orchestration: create / sync / pause / resume / delete / safe file paths | `app/Services/DownloadService.php` |
+| Status syncing with aria2 (progress, speeds, peers, ETA, file list) | `DownloadService::sync()` + `magnet:sync` scheduler command |
+| Web UI + JSON polling endpoint | `app/Http/Controllers/DownloadController.php`, `resources/views/downloads/` |
+
+### Why is it fast / why can it handle any size?
+
+* **aria2, not PHP**, fetches the torrent: DHT + peer exchange + trackers,
+  up to **16 parallel connections**, files **split into 16 parallel pieces**,
+  200 peers max. PHP time/memory limits never apply.
+* Files are written **directly to disk** (`--file-allocation=none`, no preallocation stalls).
+* No overall bandwidth cap by default (`MAGNET_MAX_DOWNLOAD_LIMIT=0`) — you get your full line speed.
+* Serving a finished file uses Laravel's `BinaryFileResponse`: streamed from disk in
+  chunks, with **HTTP Range** support — so browsers can resume a dropped download and
+  video players can seek/stream instead of downloading the whole file first.
+* Pausing, restarting the app, or restarting aria2 all resume from the partial files
+  already on disk (aria2 `.aria2` control files + saved session).
+
+Speed is ultimately capped by your connection **and by the swarm**: a torrent with
+one slow seeder will be slow in any client. Popular torrents with many seeders will
+saturate your line.
+
+### Useful commands
+
+```bash
+php artisan magnet:doctor   # engine installed? RPC up? disk free?
+php artisan magnet:sync     # sync all active downloads with aria2 right now
+php artisan test            # test suite (uses a fake engine — no aria2 needed)
+```
+
+## Configuration (`.env`)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAGNET_ARIA2_BINARY` | auto-detect | Path to `aria2c` |
+| `MAGNET_ARIA2_RPC_PORT` | `6800` | Local aria2 RPC port (loopback only) |
+| `MAGNET_ARIA2_SECRET` | — | Optional RPC token |
+| `MAGNET_DOWNLOAD_PATH` | `storage/app/downloads` | Where files are saved |
+| `MAGNET_MAX_CONCURRENT_DOWNLOADS` | `3` | Torrents at once |
+| `MAGNET_CONNECTIONS_PER_SERVER` | `16` | Parallel connections (speed!) |
+| `MAGNET_SPLIT` | `16` | Parallel pieces per file (speed!) |
+| `MAGNET_MAX_DOWNLOAD_LIMIT` | `0` | Bytes/sec cap, `0` = unlimited |
+| `MAGNET_MAX_UPLOAD_LIMIT` | `0` | Bytes/sec cap, `0` = unlimited |
+| `MAGNET_SEED_TIME` / `MAGNET_SEED_RATIO` | `0` / `0` | Stop seeding when done (saves your bandwidth) |
+
+## Troubleshooting
+
+* **“Engine not installed” banner** — install aria2 (above) or use Docker.
+  Run `php artisan magnet:doctor` to see exactly what's missing.
+* **Stuck on “Fetching metadata”** — nobody is sharing that torrent's metadata yet,
+  or your router/firewall blocks incoming peer connections. Open port **6881 (TCP+UDP)**
+  on your router/server if you can; DHT usually still finds peers without it, just slower.
+  Dead magnets (no seeders) will never start in any client.
+* **Download page shows old progress** — run `php artisan schedule:work`, or just keep
+  the download page open (it polls the engine every 2 seconds).
+* **“No space left”** — check `df -h` / the free disk shown by `magnet:doctor`
+  and delete finished downloads (the trash button also deletes their files).
+
+## Notes & safety
+
+* This is a single-user, local/LAN tool. It has **no login** — don't expose it to the
+  public internet as-is. Put it behind a reverse proxy with auth, a VPN, or your LAN.
+  The aria2 RPC port itself only listens on `127.0.0.1` and is never published by Docker.
+* File serving verifies every path is inside the download directory before sending it.
+* Only download content you have the right to download.
+
+## Tests
+
+```bash
+php artisan test
+```
+
+Unit tests cover magnet parsing; feature tests run the whole flow
+(add magnet → progress → complete → download/stream file) against a fake
+aria2 engine, so no real torrent or `aria2c` binary is needed.

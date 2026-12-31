@@ -1,0 +1,454 @@
+<?php
+
+namespace App\Services;
+
+use App\Enums\DownloadStatus;
+use App\Models\Download;
+use App\Models\DownloadFile;
+use App\Services\Aria2\Aria2Engine;
+use App\Services\Aria2\Aria2RpcException;
+use App\Services\Aria2\EngineNotInstalledException;
+use App\Support\MagnetUri;
+use Illuminate\Support\Facades\Log;
+
+class DownloadService
+{
+    public function __construct(private readonly Aria2Engine $engine)
+    {
+    }
+
+    // -- Creation -----------------------------------------------------------
+
+    /**
+     * Create (or return the existing) download for a magnet link and
+     * hand it to aria2 right away.
+     */
+    public function createFromMagnet(string $rawMagnet): Download
+    {
+        $parsed = MagnetUri::parse($rawMagnet);
+
+        $existing = Download::query()->where('info_hash', $parsed['info_hash'])->first();
+        if ($existing !== null) {
+            return $existing;
+        }
+
+        $basePath = rtrim($this->engine->downloadPath(), DIRECTORY_SEPARATOR);
+
+        $download = Download::create([
+            'info_hash' => $parsed['info_hash'],
+            'magnet_uri' => $parsed['magnet_uri'],
+            'name' => $parsed['name'],
+            'status' => DownloadStatus::Queued,
+            'save_path' => $basePath.DIRECTORY_SEPARATOR.$parsed['info_hash'],
+            'total_bytes' => $parsed['exact_length'] ?? 0,
+            'metadata' => [
+                'trackers' => $parsed['trackers'],
+                'is_v2' => $parsed['is_v2'],
+                'exact_length' => $parsed['exact_length'],
+            ],
+        ]);
+
+        try {
+            $this->start($download);
+        } catch (EngineNotInstalledException) {
+            // start() already recorded the reason on the model.
+        } catch (Aria2RpcException $e) {
+            Log::warning('Could not hand magnet to aria2 immediately, it will be retried.', [
+                'download_id' => $download->id,
+                'error' => $e->getMessage(),
+            ]);
+            // Left as "queued": the scheduler / a queue worker will retry.
+        }
+
+        return $download->refresh();
+    }
+
+    // -- Engine control -----------------------------------------------------
+
+    public function start(Download $download): Download
+    {
+        try {
+            $this->engine->ensureRunning();
+        } catch (EngineNotInstalledException $e) {
+            $download->forceFill([
+                'status' => DownloadStatus::Error,
+                'error_message' => $e->getMessage(),
+            ])->save();
+
+            return $download;
+        }
+
+        @mkdir($download->save_path, 0775, true);
+
+        // If aria2 already knows this download, resume/sync instead of
+        // adding a duplicate.
+        if (is_string($download->engine_gid) && $download->engine_gid !== '') {
+            $current = $this->engine->tellStatus($download->engine_gid);
+
+            if ($current !== null && ! in_array($current['status'] ?? '', ['error', 'removed'], true)) {
+                if (($current['status'] ?? '') === 'paused') {
+                    $this->engine->resume($download->engine_gid);
+                }
+
+                return $this->sync($download);
+            }
+
+            // Stale/failed GID from a previous daemon lifetime.
+            $this->engine->remove($download->engine_gid);
+            $download->engine_gid = null;
+        }
+
+        $trackers = array_values(array_unique(array_merge(
+            (array) ($download->metadata['trackers'] ?? []),
+            (array) config('magnet.default_trackers', [])
+        )));
+
+        $magnetUri = MagnetUri::withTrackers($download->magnet_uri, $trackers);
+
+        $gid = $this->engine->addMagnet($magnetUri, (string) $download->save_path);
+
+        $download->forceFill([
+            'engine_gid' => $gid,
+            'status' => $download->total_bytes > 0 ? DownloadStatus::Downloading : DownloadStatus::FetchingMetadata,
+            'error_message' => null,
+        ])->save();
+
+        return $this->sync($download);
+    }
+
+    public function pause(Download $download): Download
+    {
+        if ($download->engine_gid) {
+            try {
+                $this->engine->ensureRunning();
+                $this->engine->pause($download->engine_gid);
+            } catch (\Throwable $e) {
+                Log::warning('Pause failed: '.$e->getMessage());
+            }
+        }
+
+        $download->forceFill([
+            'status' => DownloadStatus::Paused,
+            'download_speed' => 0,
+            'upload_speed' => 0,
+            'eta_seconds' => null,
+        ])->save();
+
+        return $download;
+    }
+
+    public function resume(Download $download): Download
+    {
+        $download->forceFill(['error_message' => null])->save();
+
+        if (! $download->engine_gid) {
+            return $this->start($download);
+        }
+
+        try {
+            $this->engine->ensureRunning();
+            $this->engine->resume($download->engine_gid);
+        } catch (EngineNotInstalledException $e) {
+            $download->forceFill([
+                'status' => DownloadStatus::Error,
+                'error_message' => $e->getMessage(),
+            ])->save();
+
+            return $download;
+        }
+
+        $download->forceFill([
+            'status' => $download->total_bytes > 0 ? DownloadStatus::Downloading : DownloadStatus::FetchingMetadata,
+        ])->save();
+
+        return $this->sync($download);
+    }
+
+    /**
+     * Remove from aria2 and (optionally) delete the files from disk.
+     */
+    public function deleteDownload(Download $download, bool $deleteFiles): void
+    {
+        if ($download->engine_gid) {
+            try {
+                $this->engine->remove($download->engine_gid);
+            } catch (\Throwable $e) {
+                Log::warning('Could not remove download from aria2: '.$e->getMessage());
+            }
+        }
+
+        $savePath = $download->save_path;
+        $download->delete();
+
+        if ($deleteFiles && is_string($savePath) && $savePath !== '') {
+            $this->deleteDirectoryIfInsideDownloadPath($savePath);
+        }
+    }
+
+    // -- Synchronisation ----------------------------------------------------
+
+    /**
+     * Pull the latest state for one download from aria2.
+     */
+    public function sync(Download $download): Download
+    {
+        if (! $download->engine_gid) {
+            if ($download->status->isActive()) {
+                try {
+                    return $this->start($download);
+                } catch (\Throwable) {
+                    return $download;
+                }
+            }
+
+            return $download;
+        }
+
+        if (! $download->status->isActive() && $download->status !== DownloadStatus::Paused) {
+            return $download;
+        }
+
+        try {
+            $this->engine->ensureRunning();
+            $status = $this->engine->tellStatus($download->engine_gid);
+        } catch (EngineNotInstalledException $e) {
+            $download->forceFill([
+                'status' => DownloadStatus::Error,
+                'error_message' => $e->getMessage(),
+            ])->save();
+
+            return $download;
+        } catch (\Throwable $e) {
+            Log::warning('aria2 sync failed for download '.$download->id.': '.$e->getMessage());
+
+            return $download;
+        }
+
+        if ($status === null) {
+            // aria2 restarted and forgot this GID. Re-add the magnet —
+            // aria2 resumes from the partial files already on disk.
+            if ($download->status->isActive()) {
+                $download->engine_gid = null;
+                $download->save();
+
+                try {
+                    return $this->start($download);
+                } catch (\Throwable) {
+                    return $download;
+                }
+            }
+
+            return $download;
+        }
+
+        $this->applyStatus($download, $status);
+
+        return $download->refresh();
+    }
+
+    public function syncAllActive(): int
+    {
+        $downloads = Download::query()
+            ->whereIn('status', [
+                DownloadStatus::Queued->value,
+                DownloadStatus::FetchingMetadata->value,
+                DownloadStatus::Downloading->value,
+            ])
+            ->get();
+
+        foreach ($downloads as $download) {
+            $this->sync($download);
+        }
+
+        return $downloads->count();
+    }
+
+    // -- Files on disk --------------------------------------------------------
+
+    /**
+     * Resolve a file's real path, refusing anything outside the
+     * download directory (path-traversal protection).
+     */
+    public function resolveFilePath(Download $download, DownloadFile $file): string
+    {
+        $base = realpath((string) $download->save_path);
+        if ($base === false) {
+            throw new \RuntimeException('Download directory does not exist yet.');
+        }
+
+        $candidate = $base.DIRECTORY_SEPARATOR.ltrim($file->path, DIRECTORY_SEPARATOR);
+        $real = realpath($candidate);
+
+        if ($real === false) {
+            throw new \RuntimeException('File not found on disk.');
+        }
+
+        if ($real !== $base && ! str_starts_with($real, $base.DIRECTORY_SEPARATOR)) {
+            throw new \RuntimeException('Invalid file path.');
+        }
+
+        return $real;
+    }
+
+    public function engineHealth(): array
+    {
+        $installed = $this->engine->isInstalled();
+        $running = $installed ? $this->engine->isRunning() : false;
+
+        return [
+            'installed' => $installed,
+            'running' => $running,
+            'binary' => $this->engine->binaryPath(),
+            'version' => $running ? $this->engine->version() : null,
+            'global' => $running ? $this->engine->globalStat() : [],
+            'hint' => $installed ? null : $this->engine->installHint(),
+        ];
+    }
+
+    // -- Internals ------------------------------------------------------------
+
+    private function applyStatus(Download $download, array $status): void
+    {
+        $ariaStatus = (string) ($status['status'] ?? 'active');
+        $files = is_array($status['files'] ?? null) ? $status['files'] : [];
+        $btInfo = is_array($status['bittorrent']['info'] ?? null) ? $status['bittorrent']['info'] : [];
+
+        $hasMetadata = $files !== [] || ($btInfo['name'] ?? '') !== '' || (int) ($status['totalLength'] ?? 0) > 0;
+        $mapped = DownloadStatus::fromAria2($ariaStatus, $hasMetadata);
+
+        $total = (int) ($status['totalLength'] ?? 0);
+        if ($total === 0 && $files !== []) {
+            $total = array_sum(array_map(
+                fn (array $f) => (int) ($f['length'] ?? 0),
+                $files
+            ));
+        }
+
+        $downloaded = (int) ($status['completedLength'] ?? 0);
+        $speed = (int) ($status['downloadSpeed'] ?? 0);
+
+        $progress = $total > 0
+            ? min(100.0, round($downloaded / $total * 100, 2))
+            : ($mapped === DownloadStatus::Completed ? 100.0 : (float) $download->progress);
+
+        $eta = null;
+        if ($speed > 0 && $total > $downloaded) {
+            $eta = (int) ceil(($total - $downloaded) / $speed);
+        }
+
+        $errorMessage = null;
+        if ($mapped === DownloadStatus::Error) {
+            $code = trim((string) ($status['errorCode'] ?? ''));
+            $message = trim((string) ($status['errorMessage'] ?? ''));
+            $errorMessage = trim("{$code} {$message}") !== ''
+                ? trim("{$code} {$message}")
+                : 'aria2 reported an error for this download.';
+        }
+
+        $updates = [
+            'status' => $mapped,
+            'total_bytes' => $total > 0 ? $total : $download->total_bytes,
+            'downloaded_bytes' => $downloaded,
+            'download_speed' => $mapped === DownloadStatus::Downloading ? $speed : 0,
+            'upload_speed' => (int) ($status['uploadSpeed'] ?? 0),
+            'progress' => $progress,
+            'peers' => (int) ($status['numPeers'] ?? $status['connections'] ?? 0),
+            'seeders' => (int) ($status['numSeeders'] ?? 0),
+            'eta_seconds' => $eta,
+            'error_message' => $errorMessage,
+            'completed_at' => $mapped === DownloadStatus::Completed
+                ? ($download->completed_at ?? now())
+                : $download->completed_at,
+        ];
+
+        $torrentName = trim((string) ($btInfo['name'] ?? ''));
+        if ($torrentName !== '') {
+            $updates['name'] = $torrentName;
+        }
+
+        if (is_string($status['dir'] ?? null) && trim($status['dir']) !== '') {
+            $updates['save_path'] = $status['dir'];
+        }
+
+        $download->forceFill($updates)->save();
+
+        if ($files !== []) {
+            $this->syncFiles($download->refresh(), $files, (string) ($status['dir'] ?? $download->save_path));
+        }
+    }
+
+    private function syncFiles(Download $download, array $files, string $dir): void
+    {
+        $dir = rtrim($dir, DIRECTORY_SEPARATOR);
+        $seenPaths = [];
+
+        foreach ($files as $file) {
+            if (! is_array($file)) {
+                continue;
+            }
+
+            $absolutePath = (string) ($file['path'] ?? '');
+            if ($absolutePath === '') {
+                continue;
+            }
+
+            $relative = str_starts_with($absolutePath, $dir)
+                ? ltrim(substr($absolutePath, strlen($dir)), DIRECTORY_SEPARATOR)
+                : basename($absolutePath);
+
+            if ($relative === '') {
+                continue;
+            }
+
+            $seenPaths[] = $relative;
+
+            DownloadFile::query()->updateOrCreate(
+                [
+                    'download_id' => $download->id,
+                    'path' => $relative,
+                ],
+                [
+                    'name' => basename($relative),
+                    'size' => (int) ($file['length'] ?? 0),
+                    'completed_bytes' => (int) ($file['completedLength'] ?? 0),
+                    // aria2 returns the strings "true"/"false" — (bool)"false" would be true!
+                    'selected' => filter_var($file['selected'] ?? true, FILTER_VALIDATE_BOOLEAN),
+                ]
+            );
+        }
+
+        if ($seenPaths !== []) {
+            $download->files()
+                ->whereNotIn('path', array_unique($seenPaths))
+                ->delete();
+        }
+    }
+
+    private function deleteDirectoryIfInsideDownloadPath(string $path): void
+    {
+        $basePath = realpath(rtrim($this->engine->downloadPath(), DIRECTORY_SEPARATOR));
+        $realPath = realpath($path);
+
+        if ($basePath === false || $realPath === false) {
+            return;
+        }
+
+        // Never delete the downloads root itself or anything outside it.
+        if ($realPath === $basePath || ! str_starts_with($realPath, $basePath.DIRECTORY_SEPARATOR)) {
+            Log::warning('Refusing to delete path outside download directory: '.$realPath);
+
+            return;
+        }
+
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($realPath, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST
+        );
+
+        foreach ($iterator as $item) {
+            $item->isDir() && ! $item->isLink() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
+        }
+
+        @rmdir($realPath);
+    }
+}

@@ -1,0 +1,17 @@
+.git
+.gitignore
+vendor
+node_modules
+.env
+.env.backup
+storage/app/downloads/*
+!storage/app/downloads/.gitkeep
+storage/app/aria2/*
+!storage/app/aria2/.gitkeep
+storage/logs/*
+storage/framework/cache/*
+storage/framework/sessions/*
+storage/framework/views/*
+database/database.sqlite
+data
+.phpunit.result.cache

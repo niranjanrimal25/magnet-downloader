@@ -1,4 +1,8 @@
 *
 !private/
 !public/
+!downloads/
+!downloads/.gitkeep
+!aria2/
+!aria2/.gitkeep
 !.gitignore
